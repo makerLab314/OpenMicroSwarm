@@ -1,43 +1,55 @@
 #!/usr/bin/env python3
 """
-Erzeugt microbit/main_kompakt.py aus microbit/main.py: gleicher Code, aber ohne
-Kommentare und Leerzeilen. Nützlich, falls der Editor "zu groß" meldet.
+Erzeugt microbit/kompakt/main.py aus microbit/main.py: gleicher Code, aber
+ohne Kommentare und mit kurzen Namen (ca. halb so groß).
 
+Warum: Der micro:bit hat nur ca. 30 KB Speicher für Dateien. Framework und
+App müssen zusammen hineinpassen, sonst meldet der Editor beim Speichern
+"There is no storage space left". Aufs Gerät kommt deshalb die kompakte
+Variante, lesen und ändern tut man microbit/main.py.
+
+    pip install python-minifier
     python tools/kompakt.py
 
-Nach jeder Änderung an main.py neu erzeugen. Alle Geräte sollten dieselbe
-Variante bekommen (beide haben dieselbe FW_VERSION, aber anderen Inhalt).
+Nach jeder Änderung an main.py neu erzeugen.
 """
-import io
 import os
-import tokenize
+import sys
+
+try:
+    import python_minifier
+except ImportError:
+    sys.exit("Bitte zuerst installieren:  pip install python-minifier")
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "microbit")
 SRC = os.path.join(ROOT, "main.py")
-DST = os.path.join(ROOT, "main_kompakt.py")
+APP = os.path.join(ROOT, "app.py")
+DST = os.path.join(ROOT, "kompakt", "main.py")
 
-HEADER = (
-    "# OpenMicroSwarm Framework - kompakte Variante von main.py (ohne Kommentare).\n"
-    "# Erzeugt mit tools/kompakt.py. Auf dem micro:bit als main.py speichern.\n"
-    "# Bei jeder Änderung FW_VERSION um 1 erhöhen.\n"
-)
+# Speicher für Dateien auf dem micro:bit (gerundet, mit etwas Reserve)
+FS_BYTES = 27 * 1024
 
+HEADER = "# OpenMicroSwarm Framework, kompakt. Erzeugt mit tools/kompakt.py aus main.py\n"
 
-def strip(src):
-    toks = [t for t in tokenize.generate_tokens(io.StringIO(src).readline)
-            if t.type != tokenize.COMMENT]
-    code = tokenize.untokenize(toks)
-    lines = [l.rstrip() for l in code.splitlines()]
-    return "\n".join(l for l in lines if l.strip()) + "\n"
+# Diese Namen bleiben lesbar (FW_VERSION liest man selbst, der Rest wird
+# von der Simulation benutzt)
+KEEP = ["FW_VERSION", "Node", "Gateway", "short", "load_app_module", "start", "open"]
 
 
 def main():
     src = open(SRC, encoding="utf-8").read()
-    out = HEADER + strip(src)
+    out = python_minifier.minify(src, rename_globals=True, preserve_globals=KEEP,
+                                 remove_literal_statements=True)
+    out = HEADER + out + "\n"
     compile(out, DST, "exec")  # Sicherheitscheck: noch gültiges Python?
+    os.makedirs(os.path.dirname(DST), exist_ok=True)
     with open(DST, "w", encoding="utf-8", newline="\n") as f:
         f.write(out)
-    print("%s: %d -> %d Byte" % (os.path.basename(DST), len(src.encode()), len(out.encode())))
+    size = len(out.encode())
+    app = os.path.getsize(APP)
+    print("kompakt/main.py: %d -> %d Byte" % (len(src.encode()), size))
+    print("zusammen mit app.py: %d Byte, Platz für die App noch ca. %d Byte"
+          % (size + app, FS_BYTES - size - app))
 
 
 if __name__ == "__main__":

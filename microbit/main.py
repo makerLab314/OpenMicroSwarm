@@ -11,6 +11,9 @@
 # Die eigentliche Anwendung steht in app.py (Schicht 2).
 # Wie eine App aussieht, steht in app.py und in der README.
 #
+# AUFS GERÄT KOMMT kompakt/main.py (diese Datei ist mit Kommentaren zu groß
+# für den Speicher). Nach Änderungen: python tools/kompakt.py
+#
 # Bei jeder Änderung an DIESER Datei um 1 erhöhen, dann verteilt sie sich per Funk:
 FW_VERSION = 1
 

@@ -15,15 +15,15 @@ Die App lädt man auf **ein** Gerät, am besten auf den Anführer. Der Schwarm v
 
 ```
 microbit/
-  main.py             Framework (Schicht 1), auf ALLEN Geräten gleich
+  main.py             Framework (Schicht 1) zum Lesen und Ändern
+  kompakt/main.py     dasselbe Framework, verkleinert: DAS kommt aufs Gerät
   app.py              App (Schicht 2), Beispiel: Glühwürmchen + Ampel
-  main_kompakt.py     Framework ohne Kommentare, falls der Editor "zu groß" meldet
 pc/
   observer.py         Live-Dashboard + Kommandos + CSV-Log
 sim/
   simulate.py         Simulation des echten Codes ohne Hardware
 tools/
-  kompakt.py          erzeugt main_kompakt.py aus main.py
+  kompakt.py          erzeugt kompakt/main.py aus main.py
 ```
 
 ## Hardware
@@ -52,7 +52,7 @@ Steckbare Ampel-Boards (z. B. Kitronik STOP:bit) nutzen genau diese Belegung. Be
 
 ## Aufspielen (einmalig)
 
-1. python.microbit.org in Chrome/Edge öffnen, **Open…** → `microbit/main.py`.
+1. python.microbit.org in Chrome/Edge öffnen, **Open…** → `microbit/kompakt/main.py` (die verkleinerte Variante, siehe [Speicherplatz](#speicherplatz)).
 2. Nochmal **Open…** → `microbit/app.py`. Der Editor fragt, ob die Datei zum Projekt hinzugefügt werden soll: ja. Im Reiter **Project** stehen jetzt beide Dateien.
 3. **Save** → `schwarm.hex`. Diese **eine** Datei per Drag & Drop auf das Laufwerk **MICROBIT** jedes Geräts ziehen, auch auf den Observer.
 4. **PC:** `pip install pyserial`, dann `python pc/observer.py` (bei vielen Knoten `--max-nodes 30`). Vorher im Editor den micro:bit trennen, sonst ist der USB-Port belegt.
@@ -74,7 +74,7 @@ Gut zu wissen:
 - Es klappt auch über jedes andere Gerät, die höchste `VERSION` setzt sich immer durch. Der Anführer ist nur der naheliegende Startpunkt.
 - **Fehler in der App legen den Schwarm nicht lahm.** Stürzt die App ab, schaltet das Framework sie ab, zeigt ein trauriges Gesicht und meldet den Fehler im Dashboard (Zeile `App-Fehler: …`). Der Knoten bleibt im Schwarm, hört weiter zu und gibt die kaputte App **nicht** weiter.
 - Deshalb braucht man nach einem Fehler kein USB an jedem Gerät: App reparieren, `VERSION` erhöhen, auf ein Gerät spielen. Die reparierte App erreicht auch die Geräte mit der abgestürzten Version.
-- Das **Framework** (`main.py`) verteilt sich genauso. Dafür `FW_VERSION` erhöhen. Erst kommt das Framework, danach die App. Ein Fehler im Framework lässt sich aber nur per USB beheben. Deshalb Framework-Änderungen erst auf einem Gerät ausprobieren.
+- Das **Framework** verteilt sich genauso. Dafür in `main.py` `FW_VERSION` erhöhen, `python tools/kompakt.py` ausführen und `kompakt/main.py` aufspielen. Erst kommt das Framework, danach die App. Ein Fehler im Framework lässt sich aber nur per USB beheben. Deshalb Framework-Änderungen erst auf einem Gerät ausprobieren.
 - Protokoll-Version 3 ist nicht mit älteren Versionen kompatibel: Beim Umstieg müssen einmal alle Geräte per USB bespielt werden.
 
 ## Eine eigene App schreiben
@@ -127,6 +127,8 @@ Was das Framework der App bietet (`self.swarm`):
 | `swarm.show(bild, ms=0)` | Bild oder Text anzeigen. **Statt** `display.show`, damit Update-Balken und Infos nicht überschrieben werden |
 | `swarm.scroll(text)` | Lauftext, statt `display.scroll` |
 | `swarm.short(id)`, `swarm.now()` | Kurz-ID wie `3EF2`, Zeit in ms |
+
+Platz für die App: ca. 9 KB (siehe [Speicherplatz](#speicherplatz)).
 
 Regeln: Tasten A und B gehören der App, das Logo gehört dem Framework. Die App darf nicht blockieren (kein `sleep` länger als ein paar ms, kein `wait=True`), sonst hört der Knoten nicht mehr zu. Pins, Sound und Sensoren darf die App direkt benutzen.
 
@@ -214,7 +216,7 @@ Binär, max. 128 Byte, Big Endian. Protokoll-Version 3.
 python sim/simulate.py --nodes 8 --loss 0.2 --jitter 8
 ```
 
-Die Simulation führt das echte Framework und die echte App mit nachgebauter Hardware aus. Alle Geräte bekommen dieselben Dateien, auch der Observer. Geprüft wird automatisch: Observer per Handshake, Synchronisation, Einigkeit über den Anführer, Neuwahl bei Ausfall, Rückkehr, Resync, Gossip der Periode, Ton, ACKs, App-Update vom Anführer aus, eine abstürzende App (Schwarm läuft weiter, App wird nicht verteilt), Reparatur per Funk und ein Framework-Update. Getestet mit 3 bis 12 Knoten, bis 30 % Paketverlust und 10 ms Funklatenz.
+Mit `SCHWARM_DATEI=kompakt/main.py` testet sie die verkleinerte Variante. Die Simulation führt das echte Framework und die echte App mit nachgebauter Hardware aus. Alle Geräte bekommen dieselben Dateien, auch der Observer. Geprüft wird automatisch: Observer per Handshake, Synchronisation, Einigkeit über den Anführer, Neuwahl bei Ausfall, Rückkehr, Resync, Gossip der Periode, Ton, ACKs, App-Update vom Anführer aus, eine abstürzende App (Schwarm läuft weiter, App wird nicht verteilt), Reparatur per Funk und ein Framework-Update. Getestet mit 3 bis 12 Knoten, bis 30 % Paketverlust und 10 ms Funklatenz.
 
 ## Stellschrauben
 
@@ -226,7 +228,18 @@ Die Simulation führt das echte Framework und die echte App mit nachgebauter Har
 | `EPSILON` | app.py | 0.15 | größer = schneller synchron, aber nervöser |
 | `REFRACTORY` | app.py | 0.2 | Totzeit nach eigenem Blink |
 
-Wenn ihr `main.py` ändert, erzeugt `python tools/kompakt.py` die kompakte Variante neu. Alle Geräte sollten dieselbe Variante haben. Beide tragen dieselbe `FW_VERSION`, sind aber nicht byte-gleich.
+## Speicherplatz
+
+Der micro:bit hat nur ca. 30 KB Speicher für Dateien. Framework und App müssen zusammen hineinpassen, sonst meldet der Editor beim Speichern **"There is no storage space left"**. Das lesbare `main.py` ist mit allen Kommentaren zu groß. Aufs Gerät kommt deshalb `kompakt/main.py`: derselbe Code ohne Kommentare und mit kurzen Namen (ca. 14 statt 26 KB). Für die App bleiben so ca. 9 KB.
+
+Nach jeder Änderung an `main.py` die kompakte Variante neu erzeugen:
+
+```
+pip install python-minifier
+python tools/kompakt.py
+```
+
+Das Skript zeigt auch an, wie viel Platz für die App noch bleibt. Wird die App zu groß, helfen kürzere Kommentare in `app.py`. Alle Geräte sollten die kompakte Variante haben, sonst passen die Prüfsummen beim Verteilen nicht zusammen.
 
 ## Nächste Ausbaustufen
 
