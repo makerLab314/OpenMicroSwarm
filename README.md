@@ -31,6 +31,7 @@ sim/
   simulate.py         Simulation des echten Codes ohne Hardware
 tools/
   kompakt.py          erzeugt den Ordner kompakt/
+  speichertest/       prüft mit MicroPython 1.18 in Docker, ob alles in 64 KB RAM passt
 ```
 
 ## Hardware
@@ -268,7 +269,15 @@ pip install python-minifier
 python tools/kompakt.py
 ```
 
-Das Skript rechnet die Blöcke genau nach und bricht ab, wenn es nicht passt. Kommentare in der App zählen nicht, die werden beim Verkleinern entfernt. Alle Geräte sollten die Dateien aus `kompakt/` haben, sonst passen die Prüfsummen beim Verteilen nicht zusammen.
+Das Skript rechnet die Blöcke genau nach und bricht ab, wenn es nicht passt.
+
+**Arbeitsspeicher vor dem Flashen prüfen** (braucht Docker, beim ersten Mal wird MicroPython 1.18 gebaut, ca. 2 Minuten):
+
+```
+python tools/speichertest/run.py
+```
+
+Der Test führt die Dateien aus `kompakt/` in derselben MicroPython-Version wie auf dem micro:bit aus, als 32-Bit-Programm mit 64 KB Heap: Framework laden, Knoten mit App 4 s betreiben, in den Observer-Modus wechseln. Bei einem `MemoryError` schlägt er fehl. Er ist eine gute Näherung, ersetzt aber keinen Test auf echter Hardware. Stand jetzt bleiben bei allen drei Apps ca. 30 KB frei. Kommentare in der App zählen nicht, die werden beim Verkleinern entfernt. Alle Geräte sollten die Dateien aus `kompakt/` haben, sonst passen die Prüfsummen beim Verteilen nicht zusammen.
 
 ## Nächste Ausbaustufen
 
