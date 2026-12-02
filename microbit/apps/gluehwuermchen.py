@@ -8,8 +8,9 @@
 VERSION = 1
 
 # Was "swarm" alles kann (send, log, show, is_leader ...): siehe README,
-# Abschnitt "Eine eigene App schreiben". Platz ist knapp (ca. 30 KB für
-# Framework + App), deshalb lange Erklärungen lieber in die README.
+# Abschnitt "Eine eigene App schreiben". Aufs Gerät kommt die verkleinerte
+# Kopie aus microbit/kompakt/ (python tools/kompakt.py), dort ist Platz für
+# ca. 3,4 KB App ohne Kommentare.
 
 from microbit import pin0, pin1, pin2, button_a, button_b, Image
 import music

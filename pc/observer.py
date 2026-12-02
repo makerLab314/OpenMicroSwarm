@@ -124,7 +124,9 @@ class Swarm:
         """Gibt (erwarteter Anführer, Anzahl einverstanden, Anzahl stimmberechtigt) zurück."""
         if not alive:
             return None, 0, 0
-        expected = min(alive, key=lambda i: int(i, 16))
+        # Geräte mit abgestürzter App können nicht Anführer sein
+        ok = [i for i, n in alive.items() if not n["flags"] & F_APPERR] or list(alive)
+        expected = min(ok, key=lambda i: int(i, 16))
         voters = [n for n in alive.values() if not n["flags"] & F_WARMUP and n["leader"]]
         agree = sum(1 for n in voters if n["leader"] == expected)
         return expected, agree, len(voters)

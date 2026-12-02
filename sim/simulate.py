@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Simulation ohne Hardware: führt den ECHTEN micro:bit-Code (microbit/main.py als
-Framework + microbit/app.py als App) mit nachgebauter Hardware aus.
+Simulation ohne Hardware: führt den ECHTEN micro:bit-Code (Framework-Module
+sw_*.py + main.py und die App app.py) mit nachgebauter Hardware aus.
 Alle Geräte bekommen dieselben Dateien, auch der Observer.
 
     python sim/simulate.py --nodes 6 --loss 0.1
-    SCHWARM_DATEI=main_kompakt.py python sim/simulate.py   # kompakte Variante testen
+    SCHWARM_ORDNER=kompakt python sim/simulate.py   # die Dateien aus microbit/kompakt testen
 
 Geprüft wird: Synchronisation, Einigkeit über den Anführer, Neuwahl bei Ausfall,
 Resync, Gossip der Periode, Ton, ACKs, App-Update vom Anführer aus, eine
@@ -169,11 +169,19 @@ def load(name, path):
     return mod
 
 
-SRC_PATH = os.path.join(ROOT, os.environ.get("SCHWARM_DATEI", "main.py"))
-fw = load("schwarm_main", SRC_PATH)
-fw.open = fake_open
-SRC = open(SRC_PATH, "rb").read()
-APP_SRC = open(os.path.join(ROOT, "app.py"), "rb").read()
+DIR = os.path.join(ROOT, os.environ.get("SCHWARM_ORDNER", ""))
+sys.path.insert(0, DIR)
+import sw_core, sw_node, sw_ota, sw_gw   # noqa: E402  (die Framework-Module)
+fw = sw_node
+for _m in (sw_node, sw_ota):
+    _m.open = fake_open
+# Alle Dateien, die ein Gerät bekommt (wie beim Aufspielen per USB).
+# Reihenfolge wie FILES in sw_core.py (dort im Kompakt-Ordner umbenannt)
+FILE_NAMES = ("sw_core.py", "sw_node.py", "sw_ota.py", "sw_gw.py", "main.py", "app.py")
+FILES = {n: open(os.path.join(DIR, n), "rb").read() for n in FILE_NAMES[:-1]}
+SRC = FILES["main.py"]
+# Die Prüfungen bauen auf der Glühwürmchen-App auf (Blinken, period, sound)
+APP_SRC = FILES["app.py"] = open(os.path.join(ROOT, "apps", "gluehwuermchen.py"), "rb").read()
 
 # Jedes Gerät bekommt seine EIGENE Kopie der App aus seinem Dateisystem
 _compiled = {}
@@ -194,7 +202,7 @@ def fw_ver_of(data):
 
 def app_with(version, extra=b""):
     """Neue App-Version erzeugen (wie: app.py ändern + VERSION erhöhen)."""
-    src = re.sub(rb"(?m)^VERSION = \d+", b"VERSION = %d" % version, APP_SRC)
+    src = re.sub(rb"(?m)^VERSION ?= ?\d+", b"VERSION = %d" % version, APP_SRC)
     return src + b"\n" + extra + b"\n# App v%d\n" % version
 
 
@@ -202,9 +210,7 @@ def boot(c):
     """Gerät (neu) starten. Die FW-Version kommt aus der Datei im Gerät,
     weil die Simulation main.py nur einmal lädt."""
     World.ctx = c
-    n = fw.Node()
-    n.vers[0] = fw_ver_of(c.fs["main.py"])
-    return n
+    return fw.Node(fw_ver_of(c.fs["main.py"]))
 
 
 # ------------------------------------------------------------------ Lauf
@@ -236,14 +242,12 @@ def main():
     nodes, ctxs = [], []
     for i in range(a.nodes):
         c = Ctx(struct.pack(">II", random.getrandbits(32), random.getrandbits(32)))
-        c.fs["main.py"] = SRC
-        c.fs["app.py"] = APP_SRC
+        c.fs.update(FILES)
         World.ctxs.append(c)
         nodes.append(boot(c))
         ctxs.append(c)
     gctx = Ctx(b"\x00\x00\x00\x00\xAA\xBB\xCC\xDD")
-    gctx.fs["main.py"] = SRC
-    gctx.fs["app.py"] = APP_SRC
+    gctx.fs.update(FILES)
     World.ctxs.append(gctx)
     gw = [boot(gctx)]
     gctx.uart_in = b"@gw\n"   # pc/observer.py meldet sich
@@ -269,7 +273,7 @@ def main():
                     if i < 0:
                         if gw[0].step():
                             gw[0].shutdown()
-                            gw[0] = fw.Gateway()
+                            gw[0] = sw_gw.Gateway(fw_ver_of(gctx.fs["main.py"]))
                         continue
                     try:
                         nodes[i].step()
@@ -283,7 +287,8 @@ def main():
     def report(label):
         alive = [n for n in nodes if n.silent_until is None]
         leaders = {n.leader for n in alive}
-        exp = min(n.id for n in alive)
+        # Geräte mit abgestürzter App können nicht Anführer sein
+        exp = min([n.id for n in alive if not n.app_err] or [n.id for n in alive])
         per = [n.app.period for n in alive if n.app]
         sp = spread([c for c, n in zip(ctxs, nodes) if n.silent_until is None and n.app],
                     max(set(per), key=per.count) if per else 1200, World.t - 3000, World.t)
@@ -313,7 +318,7 @@ def main():
         run_until(s * 1000)
         report("nach %ds" % s)
     run_until(30000)
-    check("Observer per Handshake aktiv (gleicher Code)", isinstance(gw[0], fw.Gateway))
+    check("Observer per Handshake aktiv (gleicher Code)", isinstance(gw[0], sw_gw.Gateway))
     check("nach 30 s synchron + Anführer einig", synced("nach 30s"))
 
     # Anführer für 12 s ausfallen lassen
@@ -354,8 +359,9 @@ def main():
     run_until(World.t + 30000)
     check("30 s nach App-Update synchron", synced("30 s nach App-Update"))
 
-    # --- Kaputte App v3 auf einen Knoten: der Schwarm läuft weiter, nichts wird verteilt
-    bad = max(range(len(nodes)), key=lambda i: nodes[i].id)
+    # --- Kaputte App v3 auf den ANFÜHRER (wie beim Test auf echter Hardware):
+    # der Schwarm läuft weiter, nichts wird verteilt, ein anderer wird Anführer
+    bad = lead
     app3 = app_with(3, b"App.loop = lambda self, now: 1 // 0")
     ctxs[bad].fs["app.py"] = app3
     nodes[bad] = boot(ctxs[bad])
@@ -366,9 +372,11 @@ def main():
     check("kaputte App wird NICHT verteilt",
           all(n.vers[1] == 2 for i, n in enumerate(nodes) if i != bad))
     check("Anführer trotzdem einig", report("mit kaputter App")[1])
+    check("Gerät mit kaputter App ist nicht mehr Anführer",
+          all(n.leader != nodes[bad].id for n in nodes))
 
     # --- Reparierte App v4 auf einen anderen Knoten: heilt auch den kaputten per Funk
-    other = next(i for i in range(len(nodes)) if i not in (bad, lead))
+    other = next(i for i in range(len(nodes)) if i != bad)
     app4 = app_with(4)
     ctxs[other].fs["app.py"] = app4
     nodes[other] = boot(ctxs[other])
@@ -383,6 +391,7 @@ def main():
     t = spread_until(lambda: all(n.vers[0] == fw_old + 1 for n in nodes), 180000)
     check("Framework v%d an alle verteilt (%s s)" % (fw_old + 1, t),
           t is not None and all(c.fs["main.py"] == new_src for c in ctxs)
+          and all(c.fs[n] == FILES[n] for c in ctxs for n in FILE_NAMES[:4])
           and all(c.fs["app.py"] == app4 for c in ctxs))
     run_until(World.t + 30000)
     check("30 s nach Framework-Update synchron", synced("30 s nach Framework-Update"))
