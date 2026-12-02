@@ -7,27 +7,9 @@
 # Die Zeile muss so am Dateianfang stehen bleiben (das Framework liest sie):
 VERSION = 1
 
-# --------------------------------------------------------------------------
-# So sieht eine App aus: eine Klasse App mit diesen Funktionen (alle optional
-# außer __init__). "swarm" ist das Framework, es bietet:
-#
-#   swarm.id                 eigene ID (Zahl)
-#   swarm.leader             ID des Anführers
-#   swarm.is_leader()        bin ich Anführer?
-#   swarm.ready()            Startphase vorbei (Anführer steht fest)?
-#   swarm.alive              Anzahl lebender Nachbarn
-#   swarm.neighbors()        Liste der IDs lebender Nachbarn
-#   swarm.send(daten, to=..., relay=False)
-#                            Nachricht (bytes/str, max. 114 Byte) an alle
-#                            oder eine ID; relay=True: über mehrere Sprünge
-#   swarm.log(text)          Text erscheint im PC-Dashboard
-#   swarm.show(bild, ms=0)   Bild/Text aufs Display (statt display.show!)
-#   swarm.scroll(text)       Lauftext (statt display.scroll!)
-#   swarm.short(id)          Kurzform einer ID, z. B. "3EF2"
-#   swarm.now()              Zeit in ms
-#
-# Tasten A und B gehören der App. Das Logo gehört dem Framework (Info).
-# --------------------------------------------------------------------------
+# Was "swarm" alles kann (send, log, show, is_leader ...): siehe README,
+# Abschnitt "Eine eigene App schreiben". Platz ist knapp (ca. 30 KB für
+# Framework + App), deshalb lange Erklärungen lieber in die README.
 
 from microbit import pin0, pin1, pin2, button_a, button_b, Image
 import music
