@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """
-Simulation ohne Hardware: führt den ECHTEN micro:bit-Code (microbit/main.py, beide Rollen) mit nachgebauter Hardware aus. Gut zum Ausprobieren von Parametern.
+Simulation ohne Hardware: führt den ECHTEN micro:bit-Code (microbit/main.py als
+Framework + microbit/app.py als App) mit nachgebauter Hardware aus.
+Alle Geräte bekommen dieselben Dateien, auch der Observer.
 
     python sim/simulate.py --nodes 6 --loss 0.1
     SCHWARM_DATEI=main_kompakt.py python sim/simulate.py   # kompakte Variante testen
+
+Geprüft wird: Synchronisation, Einigkeit über den Anführer, Neuwahl bei Ausfall,
+Resync, Gossip der Periode, Ton, ACKs, App-Update vom Anführer aus, eine
+abstürzende App (Schwarm läuft weiter, Reparatur per Funk) und ein
+Framework-Update.
 """
 import argparse
 import importlib.util
 import io
 import os
 import random
+import re
 import struct
 import sys
 import types
@@ -36,6 +44,7 @@ class Ctx:
         self.uart_in = b""
         self.out = io.StringIO()
         self.fs = {}
+        self.beeps = 0
 
 
 def cur():
@@ -134,7 +143,7 @@ class _Logo:
 microbit.pin_logo = _Logo()
 music = types.ModuleType("music")
 def _pitch(f, d, pin=None, wait=True):
-    cur().beeps = getattr(cur(), "beeps", 0) + 1
+    cur().beeps += 1
 music.pitch = _pitch
 microbit.button_a = microbit.button_b = _Btn()
 class _Uart:
@@ -161,21 +170,40 @@ def load(name, path):
 
 
 SRC_PATH = os.path.join(ROOT, os.environ.get("SCHWARM_DATEI", "main.py"))
-swarm = knoten = observer = load("schwarm_main", SRC_PATH)
-knoten.open = fake_open
+fw = load("schwarm_main", SRC_PATH)
+fw.open = fake_open
 SRC = open(SRC_PATH, "rb").read()
+APP_SRC = open(os.path.join(ROOT, "app.py"), "rb").read()
+
+# Jedes Gerät bekommt seine EIGENE Kopie der App aus seinem Dateisystem
+_compiled = {}
+def sim_load_app():
+    src = cur().fs["app.py"]
+    code = _compiled.get(src)
+    if code is None:
+        code = _compiled[src] = compile(src, "app.py", "exec")
+    mod = types.ModuleType("app")
+    exec(code, mod.__dict__)
+    return mod
+fw.load_app_module = sim_load_app
 
 
-def code_ver_of(data):
-    import re
-    return int(re.search(rb"CODE_VERSION = (\d+)", data).group(1))
+def fw_ver_of(data):
+    return int(re.search(rb"FW_VERSION ?= ?(\d+)", data).group(1))
 
 
-def boot_node(c):
-    """Knoten (neu) starten: Code-Version kommt aus der Datei im Gerät."""
+def app_with(version, extra=b""):
+    """Neue App-Version erzeugen (wie: app.py ändern + VERSION erhöhen)."""
+    src = re.sub(rb"(?m)^VERSION = \d+", b"VERSION = %d" % version, APP_SRC)
+    return src + b"\n" + extra + b"\n# App v%d\n" % version
+
+
+def boot(c):
+    """Gerät (neu) starten. Die FW-Version kommt aus der Datei im Gerät,
+    weil die Simulation main.py nur einmal lädt."""
     World.ctx = c
-    n = knoten.Node()
-    n.code_ver = code_ver_of(c.fs["main.py"])
+    n = fw.Node()
+    n.vers[0] = fw_ver_of(c.fs["main.py"])
     return n
 
 
@@ -204,23 +232,32 @@ def main():
     World.loss = a.loss
     World.jitter = max(1, a.jitter)
 
+    # Alle Geräte bekommen DIESELBEN Dateien, auch der spätere Observer
     nodes, ctxs = [], []
     for i in range(a.nodes):
         c = Ctx(struct.pack(">II", random.getrandbits(32), random.getrandbits(32)))
         c.fs["main.py"] = SRC
+        c.fs["app.py"] = APP_SRC
         World.ctxs.append(c)
-        nodes.append(boot_node(c))
+        nodes.append(boot(c))
         ctxs.append(c)
     gctx = Ctx(b"\x00\x00\x00\x00\xAA\xBB\xCC\xDD")
+    gctx.fs["main.py"] = SRC
+    gctx.fs["app.py"] = APP_SRC
     World.ctxs.append(gctx)
-    World.ctx = gctx
-    with redirect_stdout(gctx.out):
-        gw = observer.Gateway()
+    gw = [boot(gctx)]
+    gctx.uart_in = b"@gw\n"   # pc/observer.py meldet sich
 
     devices = [[c, i] for i, c in enumerate(ctxs)] + [[gctx, -1]]
     reboots = [0]
     ids = [n.id for n in nodes]
     results = {}
+    checks = []
+
+    def check(name, ok):
+        checks.append((name, bool(ok)))
+        if not a.quiet:
+            print("   %-55s %s" % (name, "ok" if ok else "FEHLER"))
 
     def run_until(t_end):
         while World.t < t_end:
@@ -229,91 +266,135 @@ def main():
             for c, i in devices:
                 World.ctx = c
                 with redirect_stdout(gctx.out if c is gctx else io.StringIO()):
+                    if i < 0:
+                        if gw[0].step():
+                            gw[0].shutdown()
+                            gw[0] = fw.Gateway()
+                        continue
                     try:
-                        (gw if i < 0 else nodes[i]).step()
+                        nodes[i].step()
                     except SystemExit:
-                        nodes[i] = boot_node(c)   # Neustart nach Update
+                        nodes[i] = boot(c)   # Neustart nach Update
                         reboots[0] += 1
+
+    def pc(line):
+        gctx.uart_in += line.encode() + b"\n"
 
     def report(label):
         alive = [n for n in nodes if n.silent_until is None]
         leaders = {n.leader for n in alive}
         exp = min(n.id for n in alive)
-        sp = spread([c for c, n in zip(ctxs, nodes) if n.silent_until is None],
-                    nodes[0].period, World.t - 3000, World.t)
+        per = [n.app.period for n in alive if n.app]
+        sp = spread([c for c, n in zip(ctxs, nodes) if n.silent_until is None and n.app],
+                    max(set(per), key=per.count) if per else 1200, World.t - 3000, World.t)
         ok_leader = leaders == {exp}
         results[label] = (sp, ok_leader)
         if not a.quiet:
-            print("t=%6.1fs %-34s Spreizung=%-6s Anführer=%s %s" % (
-                World.t / 1000, label, sp, ",".join(swarm.short(l) for l in leaders),
+            print("t=%6.1fs %-36s Spreizung=%-6s Anführer=%s %s" % (
+                World.t / 1000, label, sp, ",".join(fw.short(l) for l in leaders),
                 "OK" if ok_leader else "UNEINIG"))
+        return sp, ok_leader
+
+    def synced(label):
+        sp, ok = report(label)
+        return sp is not None and sp <= 60 and ok
+
+    def spread_until(pred, limit_ms):
+        t0 = World.t
+        while World.t < t0 + limit_ms:
+            run_until(World.t + 1000)
+            if pred():
+                return (World.t - t0) / 1000
+        return None
 
     if not a.quiet:
-        print("Knoten:", ", ".join(swarm.short(i) for i in sorted(ids)), "| Verlust %.0f%%" % (a.loss * 100))
-    for s in (5, 15, 30):
+        print("Knoten:", ", ".join(fw.short(i) for i in sorted(ids)), "| Verlust %.0f%%" % (a.loss * 100))
+    for s in (5, 15):
         run_until(s * 1000)
         report("nach %ds" % s)
+    run_until(30000)
+    check("Observer per Handshake aktiv (gleicher Code)", isinstance(gw[0], fw.Gateway))
+    check("nach 30 s synchron + Anführer einig", synced("nach 30s"))
 
     # Anführer für 12 s ausfallen lassen
     lid = min(ids)
-    World.ctx = gctx
-    gctx.uart_in += b"silence %08X 12\n" % lid
+    pc("%08X silence 12" % lid)
     run_until(37000)
-    report("Anführer %s ausgefallen" % swarm.short(lid))
+    check("Neuwahl während Anführer %s ausfällt" % fw.short(lid), report("Anführer ausgefallen")[1])
     run_until(50000)
-    report("Anführer zurück")
+    check("Anführer zurück", report("Anführer zurück")[1])
 
-    # Resync aller + neue Periode per Gossip
-    gctx.uart_in += b"resync *\n"
+    # Resync aller + neue Periode per Gossip (App-Befehle)
+    pc("* resync")
     run_until(51000)
     report("direkt nach resync")
-    gctx.uart_in += b"period * 800\n"
+    pc("* period 800")
     run_until(80000)
-    report("30 s nach resync + period 800")
-    periods = {n.period for n in nodes}
+    check("30 s nach resync + period 800 synchron", synced("30 s nach resync + period 800"))
+    check("Periode 800 überall", {n.app.period for n in nodes} == {800})
 
-    # Ton per Funk einschalten
-    gctx.uart_in += b"sound * 1\n"
+    pc("* sound an")
     run_until(81000)
-    beeping = sum(1 for c in ctxs if getattr(c, "beeps", 0) > 0)
+    check("Ton an auf allen", all(c.beeps > 0 for c in ctxs))
 
     # Ping an einen Knoten -> ACK erwartet
-    gctx.uart_in += b"ping %08X\n" % ids[0]
+    pc("%08X ping" % ids[0])
     run_until(84000)
-    # Code-Update per Funk: ein Knoten bekommt "per USB" Version 3
-    seed = max(range(len(nodes)), key=lambda i: nodes[i].id)  # absichtlich NICHT der Anführer
-    new_src = SRC.replace(b"CODE_VERSION = 2", b"CODE_VERSION = 3") + b"\n# neue Version\n"
-    ctxs[seed].fs["main.py"] = new_src
-    nodes[seed] = boot_node(ctxs[seed])
-    t_ota = World.t
-    done_at = None
-    while World.t < t_ota + 120000:
-        run_until(World.t + 1000)
-        if all(n.code_ver == 3 for n in nodes):
-            done_at = World.t - t_ota
-            break
-    files_ok = all(c.fs["main.py"] == new_src for c in ctxs)
+    out = gctx.out.getvalue().splitlines()
+    check("ACK auf ping", any(l.startswith("A,%08X" % ids[0]) for l in out))
+
+    # --- App-Update: neue app.py "per USB" auf den ANFÜHRER, Schwarm verteilt sie
+    lead = min(range(len(nodes)), key=lambda i: nodes[i].id)
+    app2 = app_with(2)
+    ctxs[lead].fs["app.py"] = app2
+    nodes[lead] = boot(ctxs[lead])
+    t = spread_until(lambda: all(n.vers[1] == 2 and n.app for n in nodes), 120000)
+    check("App v2 vom Anführer an alle verteilt (%s s)" % t, t is not None
+          and all(c.fs["app.py"] == app2 for c in ctxs))
     run_until(World.t + 30000)
-    report("30 s nach Code-Update")
-    ota_ok = done_at is not None and files_ok and results["30 s nach Code-Update"][0] <= 60
+    check("30 s nach App-Update synchron", synced("30 s nach App-Update"))
+
+    # --- Kaputte App v3 auf einen Knoten: der Schwarm läuft weiter, nichts wird verteilt
+    bad = max(range(len(nodes)), key=lambda i: nodes[i].id)
+    app3 = app_with(3, b"App.loop = lambda self, now: 1 // 0")
+    ctxs[bad].fs["app.py"] = app3
+    nodes[bad] = boot(ctxs[bad])
+    run_until(World.t + 15000)
+    out = gctx.out.getvalue().splitlines()
+    check("kaputte App: Knoten meldet Fehler im Dashboard",
+          any(l.startswith("L,%08X,App-Fehler" % nodes[bad].id) for l in out))
+    check("kaputte App wird NICHT verteilt",
+          all(n.vers[1] == 2 for i, n in enumerate(nodes) if i != bad))
+    check("Anführer trotzdem einig", report("mit kaputter App")[1])
+
+    # --- Reparierte App v4 auf einen anderen Knoten: heilt auch den kaputten per Funk
+    other = next(i for i in range(len(nodes)) if i not in (bad, lead))
+    app4 = app_with(4)
+    ctxs[other].fs["app.py"] = app4
+    nodes[other] = boot(ctxs[other])
+    t = spread_until(lambda: all(n.vers[1] == 4 and n.app for n in nodes), 120000)
+    check("reparierte App v4 überall, auch auf dem kaputten (%s s)" % t, t is not None)
+
+    # --- Framework-Update: neue main.py auf einen beliebigen Knoten
+    fw_old = fw_ver_of(SRC)
+    new_src = re.sub(rb"FW_VERSION ?= ?\d+", b"FW_VERSION = %d" % (fw_old + 1), SRC, count=1) + b"\n# neue Version\n"
+    ctxs[bad].fs["main.py"] = new_src
+    nodes[bad] = boot(ctxs[bad])
+    t = spread_until(lambda: all(n.vers[0] == fw_old + 1 for n in nodes), 180000)
+    check("Framework v%d an alle verteilt (%s s)" % (fw_old + 1, t),
+          t is not None and all(c.fs["main.py"] == new_src for c in ctxs)
+          and all(c.fs["app.py"] == app4 for c in ctxs))
+    run_until(World.t + 30000)
+    check("30 s nach Framework-Update synchron", synced("30 s nach Framework-Update"))
 
     out = gctx.out.getvalue().splitlines()
-    acks = [l for l in out if l.startswith("A,")]
-    timeouts = [l for l in out if l.startswith("X,")]
-
     if not a.quiet:
-        print("Piepen:", beeping, "von", len(ctxs), "| Perioden:", periods, "| ACKs:", len(acks), "| Timeouts:", len(timeouts))
-        print("Code-Update: alle auf v3 nach %s s, Dateien identisch: %s, Neustarts: %d" % (
-            None if done_at is None else done_at / 1000, files_ok, reboots[0]))
+        print("Neustarts durch Updates: %d | ACKs: %d | Timeouts: %d" % (
+            reboots[0], sum(l.startswith("A,") for l in out), sum(l.startswith("X,") for l in out)))
         print("Observer-Ausgabe (Auszug):")
-        for l in [l for l in out if not l[0] in "BF"][:12]:
+        for l in [l for l in out if l[0] not in "BM"][:14]:
             print("   ", l)
-    ok = (results["nach 30s"][0] is not None and results["nach 30s"][0] <= 60
-          and results["nach 30s"][1]
-          and results["Anführer %s ausgefallen" % swarm.short(lid)][1]
-          and results["Anführer zurück"][1]
-          and results["30 s nach resync + period 800"][0] <= 60
-          and periods == {800} and acks and beeping == len(ctxs) and ota_ok)
+    ok = all(c[1] for c in checks)
     print("ERGEBNIS:", "BESTANDEN" if ok else "FEHLGESCHLAGEN")
     return 0 if ok else 1
 
