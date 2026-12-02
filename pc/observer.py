@@ -6,19 +6,23 @@ Liest die Ausgabe des Observer-micro:bits über USB, zeigt ein Live-Dashboard
 und schickt Kommandos in den Schwarm. Jede Zeile wird zusätzlich als CSV
 mitgeschrieben (Ordner logs/).
 
+Auf dem Observer läuft derselbe Code wie auf allen Knoten. Dieses Programm
+meldet sich per USB ("@gw"), danach arbeitet der micro:bit als Observer.
+
     pip install pyserial
     python observer.py              # Port wird automatisch gesucht
     python observer.py --port COM5  # oder fest vorgeben
     python observer.py --raw        # nur Rohdaten ausgeben, kein Dashboard
 
 Kommandos im Dashboard (Kurz-ID = letzte 4 Hex-Stellen, * = alle):
-    resync [id|*]          Phasen durcheinanderwürfeln
-    sound an|aus           alle piepen im Takt (Debug)
-    period <ms>            Blinkperiode für alle setzen (verbreitet sich per Gossip)
+  Framework (gibt es immer):
     silence <id|leader> <s> Ausfall simulieren
-    identify <id> [s]      Gerät finden (alle Lichter blinken)
+    identify <id> [s]      Gerät finden (Display blinkt)
     ping <id|*>            Erreichbarkeit prüfen
     reset <id|*>           Neustart
+  App (alles andere geht an die App, on_command):
+    <befehl ...>           an alle, z. B. "period 800", "resync", "sound an"
+    @<id> <befehl ...>     nur an einen Knoten, mit Bestätigung
     quit
 """
 import argparse
@@ -38,10 +42,10 @@ except ImportError:
 
 MICROBIT_VID = 0x0D28
 ALIVE_S = 4.0
-SYNC_OK_MS = 60
-DASH_ROWS = 26  # wird per --max-nodes angepasst
-CMD_NAMES = {1: "resync", 2: "period", 3: "silence", 4: "identify", 5: "ping", 6: "reset", 7: "sound"}
-F_LEADER, F_ALONE, F_WARMUP, F_UPDATE = 1, 2, 4, 8
+HELLO_S = 3.0          # so oft "@gw" schicken, solange der Observer stumm ist
+DASH_ROWS = 26         # wird per --max-nodes angepasst
+FW_CMDS = ("silence", "identify", "ping", "reset")
+F_LEADER, F_ALONE, F_WARMUP, F_UPDATE, F_APPERR = 1, 2, 4, 8, 16
 
 
 def find_port():
@@ -58,6 +62,7 @@ class Swarm:
         self.events = collections.deque(maxlen=7)
         self.stats = None
         self.gateway = None
+        self.last_line = 0.0
 
     def event(self, text):
         self.events.append("%s  %s" % (time.strftime("%H:%M:%S"), text))
@@ -65,32 +70,39 @@ class Swarm:
     def node(self, nid):
         n = self.nodes.get(nid)
         if n is None:
-            n = self.nodes[nid] = {"rssi": 0, "leader": None, "ver": 0, "period": 0,
-                                   "nbrs": 0, "flags": 0, "seen": 0.0, "flash_t": None, "code": 0}
+            n = self.nodes[nid] = {"rssi": 0, "leader": None, "fw": 0, "app": 0, "status": "",
+                                   "nbrs": 0, "flags": 0, "seen": 0.0, "msgs": 0}
             self.event("neuer Knoten %s" % nid[-4:])
         return n
 
     def feed(self, line):
-        f = line.split(",")
-        k = f[0]
+        k = line.split(",", 1)[0]
+        # Status- und Log-Text dürfen Kommas enthalten: nur bis dorthin trennen
+        f = line.split(",", {"B": 9, "L": 2}.get(k, -1))
         now = time.monotonic()
         with self.lock:
+            self.last_line = now
             try:
-                if k == "B" and len(f) >= 10:
+                if k == "B" and len(f) >= 9:
+                    # B,id,rssi,anführer,merker,nachbarn,fw,app,zeit,status
                     n = self.node(f[1])
-                    n.update(rssi=int(f[2]), leader=f[3], ver=int(f[4]), period=int(f[5]),
-                             nbrs=int(f[7]), flags=int(f[8]), seen=now)
-                    if len(f) >= 11:
-                        if n["code"] and int(f[10]) != n["code"]:
-                            self.event("%s hat jetzt Code v%s" % (f[1][-4:], f[10]))
-                        n["code"] = int(f[10])
-                elif k == "F" and len(f) >= 4:
-                    n = self.node(f[1])
-                    n.update(rssi=int(f[2]), flash_t=int(f[3]), seen=now)
+                    fw, app = int(f[6]), int(f[7])
+                    if n["fw"] and fw != n["fw"]:
+                        self.event("%s hat jetzt Framework v%d" % (f[1][-4:], fw))
+                    if n["app"] and app != n["app"]:
+                        self.event("%s hat jetzt App v%d" % (f[1][-4:], app))
+                    n.update(rssi=int(f[2]), leader=f[3], flags=int(f[4]), nbrs=int(f[5]),
+                             fw=fw, app=app, status=f[9] if len(f) > 9 else "", seen=now)
+                elif k == "M" and len(f) >= 3:
+                    n = self.nodes.get(f[1])
+                    if n is not None:
+                        n["msgs"] += 1
+                elif k == "L" and len(f) >= 3:
+                    self.event("%s: %s" % (f[1][-4:], f[2]))
                 elif k == "A":
-                    self.event("ACK von %s für %s (RSSI %s)" % (f[1][-4:], CMD_NAMES.get(int(f[3]), f[3]), f[5]))
+                    self.event("ACK von %s für %s (RSSI %s)" % (f[1][-4:], f[3], f[5]))
                 elif k == "X":
-                    self.event("KEINE Antwort von %s auf %s" % (f[1][-4:], CMD_NAMES.get(int(f[3]), f[3])))
+                    self.event("KEINE Antwort von %s auf %s" % (f[1][-4:], f[3]))
                 elif k == "OK":
                     self.event("gesendet: %s an %s" % (f[2], "alle" if f[3] == "FFFFFFFF" else f[3][-4:]))
                 elif k == "ERR":
@@ -99,7 +111,7 @@ class Swarm:
                     self.stats = f[1:]
                 elif k == "G":
                     self.gateway = f[1]
-                    self.event("Observer %s bereit" % f[1][-4:])
+                    self.event("Observer %s bereit (Framework v%s)" % (f[1][-4:], f[2]))
             except (ValueError, IndexError):
                 pass
 
@@ -117,33 +129,25 @@ class Swarm:
         agree = sum(1 for n in voters if n["leader"] == expected)
         return expected, agree, len(voters)
 
-    def sync_spread(self, alive):
-        """Kreisförmige Spreizung der letzten Blink-Zeitpunkte in ms."""
-        periods = [n["period"] for n in alive.values() if n["period"]]
-        times = [n["flash_t"] for n in alive.values() if n["flash_t"] is not None]
-        if len(times) < 2 or not periods:
-            return None, None
-        p = collections.Counter(periods).most_common(1)[0][0]
-        ref = max(times)
-        offs = sorted((ref - t) % p for t in times)
-        gaps = [b - a for a, b in zip(offs, offs[1:])] + [p - offs[-1] + offs[0]]
-        return p - max(gaps), p
+    def versions(self, alive):
+        """Höchste Framework- und App-Version im Schwarm (dahin geht das Update)."""
+        fw = max((n["fw"] for n in alive.values()), default=0)
+        app = max((n["app"] for n in alive.values()), default=0)
+        return fw, app
 
     # ---------------------------------------------------------------- Anzeige
     def render(self):
         with self.lock:
             alive = self.alive()
             exp, agree, voters = self.leader_status(alive)
-            spread, period = self.sync_spread(alive)
+            fw, app = self.versions(alive)
             out = []
             out.append("\033[1mmicro:bit Schwarm - Observer\033[0m   %s" % time.strftime("%H:%M:%S"))
             out.append("")
-            if spread is None:
-                sync = "-"
-            else:
-                mark = "\033[32mSYNCHRON\033[0m" if spread <= SYNC_OK_MS else "\033[33msynchronisiert...\033[0m"
-                sync = "%s  (Spreizung %d ms bei %d ms Periode)" % (mark, spread, period)
-            out.append("Knoten aktiv: %d   Blinken: %s" % (len(alive), sync))
+            same = all(n["fw"] == fw and n["app"] == app for n in alive.values())
+            out.append("Knoten aktiv: %d   Framework v%d, App v%d  %s" % (
+                len(alive), fw, app,
+                "\033[32m(alle gleich)\033[0m" if same else "\033[36m(Update läuft...)\033[0m"))
             if exp:
                 ok = agree == voters and voters > 0
                 col = "\033[32m" if ok else "\033[33m"
@@ -151,16 +155,18 @@ class Swarm:
             else:
                 out.append("Anführer: -")
             out.append("")
-            out.append("%-6s %-6s %-9s %-8s %-8s %-10s %-6s %-8s" %
-                       ("ID", "RSSI", "Rolle", "glaubt", "Nachb.", "Periode", "Code", "zuletzt"))
+            out.append("%-6s %-6s %-9s %-7s %-6s %-4s %-4s %-6s %-24s %s" %
+                       ("ID", "RSSI", "Rolle", "glaubt", "Nachb", "FW", "App", "Msg", "App-Status", "zuletzt"))
             now = time.monotonic()
             for nid in sorted(self.nodes, key=lambda i: int(i, 16)):
                 n = self.nodes[nid]
                 age = now - n["seen"]
                 if nid not in alive:
-                    role = "\033[31mweg\033[0m     "
+                    role = "\033[31mweg\033[0m      "
                 elif n["flags"] & F_UPDATE:
                     role = "\033[36mUpdate\033[0m   "
+                elif n["flags"] & F_APPERR:
+                    role = "\033[31mApp-Fehl\033[0m "
                 elif n["flags"] & F_WARMUP:
                     role = "Start    "
                 elif n["flags"] & F_LEADER:
@@ -169,9 +175,9 @@ class Swarm:
                     role = "allein   "
                 else:
                     role = "Mitglied "
-                out.append("%-6s %-6s %s %-8s %-8s %-10s %-6s %5.1fs" % (
+                out.append("%-6s %-6s %s %-7s %-6s %-4s %-4s %-6s %-24s %5.1fs" % (
                     nid[-4:], n["rssi"], role, (n["leader"] or "-")[-4:], n["nbrs"],
-                    "%d/v%d" % (n["period"], n["ver"]), "v%d" % n["code"], age))
+                    "v%d" % n["fw"], "v%d" % n["app"], n["msgs"], n["status"][:24], age))
             out.append("")
             if self.stats:
                 out.append("Observer-Funk: tx %s  rx %s  doppelt %s  defekt %s  fremd %s  offen %s" % tuple(self.stats[:6]))
@@ -211,6 +217,45 @@ def reader(ser, swarm, logw, raw, stop):
         swarm.feed(line)
 
 
+def hello(ser, swarm, stop):
+    """Beim micro:bit melden, damit er in den Observer-Modus wechselt.
+    Wiederholen, solange er stumm ist (z. B. nach einem Neustart)."""
+    while not stop.is_set():
+        with swarm.lock:
+            quiet = swarm.gateway is None or time.monotonic() - swarm.last_line > 2 * HELLO_S
+            if quiet:
+                swarm.gateway = None
+        if quiet:
+            try:
+                ser.write(b"@gw\n")
+            except serial.SerialException:
+                pass
+        time.sleep(HELLO_S)
+
+
+def command(swarm, line):
+    """Eingabe im Dashboard -> Zeile für den Observer-micro:bit ("<ziel> <befehl>")."""
+    parts = line.split()
+    name = parts[0].lower()
+    if name in FW_CMDS:
+        # Framework-Befehl: "<befehl> <id|leader|*> [arg]"
+        target = swarm.resolve(parts[1]) if len(parts) > 1 else "*"
+        if target is None:
+            swarm.event("ID '%s' unbekannt oder nicht eindeutig" % parts[1])
+            return None
+        arg = parts[2] if len(parts) > 2 else {"identify": "3", "silence": "10"}.get(name, "")
+        return ("%s %s %s" % (target, name, arg)).strip()
+    if name.startswith("@"):
+        # App-Befehl an einen Knoten: "@<id> <befehl ...>"
+        target = swarm.resolve(name[1:])
+        if target is None or target == "*" or len(parts) < 2:
+            swarm.event("Aufruf: @<id> <befehl ...> (ID eindeutig?)")
+            return None
+        return "%s %s" % (target, " ".join(parts[1:]))
+    # App-Befehl an alle
+    return "* " + " ".join(parts)
+
+
 def main():
     ap = argparse.ArgumentParser(description="micro:bit Schwarm-Observer")
     ap.add_argument("--port")
@@ -234,6 +279,7 @@ def main():
     swarm = Swarm()
     stop = threading.Event()
     threading.Thread(target=reader, args=(ser, swarm, logw, args.raw, stop), daemon=True).start()
+    threading.Thread(target=hello, args=(ser, swarm, stop), daemon=True).start()
 
     if args.raw:
         try:
@@ -261,31 +307,15 @@ def main():
             line = input().strip()
             if not line:
                 continue
-            parts = line.split()
-            name = parts[0].lower()
+            name = line.split()[0].lower()
             if name in ("quit", "exit", "q"):
                 break
             if name == "help":
-                swarm.event("resync [id|*] | period <ms> | sound an|aus | silence <id|leader> <s> | identify <id> [s] | ping <id|*> | reset <id|*>")
+                swarm.event("silence <id|leader> <s> | identify <id> [s] | ping <id|*> | reset <id|*> | <app-befehl> | @<id> <app-befehl>")
                 continue
-            if name == "sound":
-                if len(parts) < 2 or parts[1] not in ("0", "1", "an", "aus"):
-                    swarm.event("Aufruf: sound an | sound aus")
-                    continue
-                cmd = "sound * %d" % (1 if parts[1] in ("1", "an") else 0)
-            elif name == "period":
-                if len(parts) < 2 or not parts[1].isdigit():
-                    swarm.event("Aufruf: period <ms>")
-                    continue
-                cmd = "period * %s" % parts[1]
-            else:
-                target = swarm.resolve(parts[1]) if len(parts) > 1 else "*"
-                if target is None:
-                    swarm.event("ID '%s' unbekannt oder nicht eindeutig" % parts[1])
-                    continue
-                arg = parts[2] if len(parts) > 2 else {"identify": "3", "silence": "10"}.get(name, "")
-                cmd = ("%s %s %s" % (name, target, arg)).strip()
-            ser.write((cmd + "\n").encode())
+            cmd = command(swarm, line)
+            if cmd:
+                ser.write((cmd + "\n").encode())
     except (KeyboardInterrupt, EOFError):
         pass
     finally:
