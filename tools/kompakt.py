@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
 Erzeugt den Ordner microbit/kompakt/: alle Framework-Dateien und die App ohne
-Kommentare und mit kurzen Namen. Genau diese Dateien kommen auf die micro:bits.
+Kommentare und mit kurzen Namen. Genau diese Dateien kommen auf die micro:bits:
+    microbit/kompakt/           auf jedes Auto (Schwarm-Knoten)
+    microbit/kompakt/observer/  auf den einen Observer-micro:bit am PC
 
 Warum: Der micro:bit V2 hat nur knapp 20 KB Speicher für Dateien. Framework und
 App müssen zusammen hineinpassen, sonst meldet der Editor beim Speichern
@@ -9,19 +11,21 @@ App müssen zusammen hineinpassen, sonst meldet der Editor beim Speichern
 microbit/, nicht die in microbit/kompakt/.
 
     pip install python-minifier
-    python tools/kompakt.py kanon               # App aus microbit/apps/kanon.py
-    python tools/kompakt.py ode_an_die_freude
-    python tools/kompakt.py gluehwuermchen
-    python tools/kompakt.py                     # ohne Angabe: kanon
+    python tools/kompakt.py konsens             # App aus microbit/apps/konsens.py
+    python tools/kompakt.py wischen
+    python tools/kompakt.py                     # ohne Angabe: kalibrieren
 
 Die Apps liegen in microbit/apps/. Die gewählte landet auf dem Gerät immer
 als app.py. Nach jeder Änderung an einer Datei in microbit/ neu ausführen.
 
-Achtung beim Wechseln: Der Schwarm übernimmt nur eine App mit HÖHERER
-VERSION als die, die gerade läuft. Also VERSION der neuen App passend erhöhen.
+Der Schwarm übernimmt nur eine App mit HÖHERER VERSION als die, die gerade
+läuft. Das Skript zählt die Version deshalb selbst hoch, wenn die App neu
+oder geändert ist (verglichen mit der zuletzt erzeugten kompakt/app.py).
 """
+import ast
 import io
 import os
+import re
 import shutil
 import sys
 import tokenize
@@ -35,10 +39,13 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "microbit"
 OUT = os.path.join(ROOT, "kompakt")
 
 APPS = os.path.join(ROOT, "apps")
-DEFAULT_APP = "kanon"
+DEFAULT_APP = "kalibrieren"
 
-# Framework-Dateien (gleiche Liste wie FILES in sw_core.py, ohne app.py)
-FRAMEWORK = ("sw_core.py", "sw_node.py", "sw_ota.py", "sw_gw.py", "main.py")
+# Framework-Dateien der Autos (gleiche Liste wie FILES in sw_core.py, ohne app.py)
+FRAMEWORK = ("sw_core.py", "sw_node.py", "sw_ota.py", "sw_fahr.py", "main.py")
+# Der Observer am PC braucht nur diese
+OBSERVER = ("main.py", "sw_core.py", "sw_gw.py")
+ALL = FRAMEWORK + ("sw_gw.py",)
 
 # Dateispeicher des micro:bit V2 (laut Firmware micropython-microbit-v2):
 # 24 KB, davon eine 4-KB-Seite Reserve = 160 Blöcke zu 128 Byte. Jeder Block
@@ -69,7 +76,7 @@ def _short(prefixes, used):
                     yield p + x
 
 
-def short_names(sources):
+def short_names(sources, keep=KEEP):
     """Kurze Namen, in ALLEN Framework-Dateien gleich (die Dateien benutzen
     sie gegenseitig):
     - GROSS geschriebene Konstanten, die auf Modulebene festgelegt werden
@@ -83,7 +90,7 @@ def short_names(sources):
                 continue
             s = t.string
             used.add(s)
-            if (t.start[1] == 0 and s.isupper() and s not in KEEP
+            if (t.start[1] == 0 and s.isupper() and s not in keep
                     and i + 1 < len(toks) and toks[i + 1].string == "="):
                 consts.add(s)
             elif s.startswith("_") and not s.startswith("__") and len(s) > 3:
@@ -91,6 +98,60 @@ def short_names(sources):
     cmap = dict(zip(sorted(consts), _short("KQ", used)))
     pmap = dict(zip(sorted(private), _short(["_"], used)))
     return cmap, pmap
+
+
+def inline_numbers(sources, keep=KEEP):
+    """Konstanten mit einer Zahl als Wert (z. B. BEACON_MS = 1000) direkt
+    einsetzen und die Zeile weglassen. Spart Platz, der lesbare Quelltext
+    behält die Namen. Nur Namen, die genau einmal festgelegt werden."""
+    defs, count = {}, {}
+    for src in sources.values():
+        for line in src.splitlines():
+            m = re.match(r"([A-Za-z_]\w*)\s*=(?!=)\s*(.*)$", line)
+            if not m:
+                continue
+            name = m.group(1)
+            count[name] = count.get(name, 0) + 1
+            # Zahl, oder ein anderer Name (z. B. PIN_L = pin1)
+            v = re.match(r"(-?[0-9][0-9.eE]*|[a-z_][a-z0-9_]*)\s*(#.*)?$", m.group(2))
+            if name.isupper() and name not in keep and v:
+                defs[name] = "(%s)" % v.group(1) if v.group(1).startswith("-") else v.group(1)
+    defs = {n: v for n, v in defs.items() if count[n] == 1}
+    out = {}
+    for fname, src in sources.items():
+        res, prev, skip = [], None, False
+        toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+        for i, t in enumerate(toks):
+            if (t.type == tokenize.NAME and t.start[1] == 0 and t.string in defs
+                    and i + 1 < len(toks) and toks[i + 1].string == "="):
+                skip = True  # Zeile mit der Festlegung weglassen
+            if skip:
+                if t.type in (tokenize.NEWLINE, tokenize.NL):
+                    skip = False
+                continue
+            if (t.type == tokenize.NAME and t.string in defs
+                    and not (prev and prev.string in (".", "import"))):
+                t = t._replace(string=defs[t.string])
+            res.append((t.type, t.string))
+            if t.type not in (tokenize.NL, tokenize.COMMENT):
+                prev = t
+        out[fname] = tokenize.untokenize(res)
+    return out
+
+
+def explicit_imports(src, core):
+    """"from sw_core import *" durch die wirklich benutzten Namen ersetzen.
+    Mit einem Stern-Import kürzt der Minifier keine lokalen Namen."""
+    if "from sw_core import *" not in src:
+        return src
+    top = set()
+    for node in ast.parse(core).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            top.add(node.name)
+        elif isinstance(node, ast.Assign):
+            top.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    used = {n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name)} & top
+    return src.replace("from sw_core import *", "from sw_core import " + ", ".join(sorted(used)))
 
 
 def rename(src, maps):
@@ -120,24 +181,44 @@ def minify(src):
     return out + "\n"
 
 
+def compact_app(src):
+    """App verkleinern, wie beim Framework: Zahlen-Konstanten einsetzen,
+    private Namen kürzen, Kommentare raus."""
+    keep = KEEP | {"VERSION"}
+    app = inline_numbers({"app": src}, keep)["app"]
+    return minify(rename(app, short_names([app], keep)))
+
+
 def main():
-    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(os.path.join(OUT, "observer"), exist_ok=True)
     total = 0
     used = 0
-    sources = {n: open(os.path.join(ROOT, n), encoding="utf-8").read() for n in FRAMEWORK}
+    sources = {n: open(os.path.join(ROOT, n), encoding="utf-8").read() for n in ALL}
+    sources = inline_numbers(sources)
     mapping = short_names(sources.values())
-    for name in FRAMEWORK:
+    small = {}
+    for name in ALL:
         src = sources[name]
-        out = minify(rename(src, mapping))
-        if name == "main.py":
-            out = "# OpenMicroSwarm, kompakt. Erzeugt mit tools/kompakt.py\n" + out
+        out = rename(src, mapping)
+        out = minify(explicit_imports(out, rename(sources["sw_core.py"], mapping)))
         compile(out, name, "exec")  # Sicherheitscheck: noch gültiges Python?
+        small[name] = out
+        print("%-11s %6d -> %5d Byte" % (name, len(src.encode()), len(out.encode())))
+    for name in FRAMEWORK:
         with open(os.path.join(OUT, name), "w", encoding="utf-8", newline="\n") as f:
-            f.write(out)
-        size = len(out.encode())
+            f.write(small[name])
+        size = len(small[name].encode())
         total += size
         used += chunks(name, size)
-        print("%-11s %6d -> %5d Byte" % (name, len(src.encode()), size))
+    obs = 0
+    for name in OBSERVER:
+        with open(os.path.join(OUT, "observer", name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(small[name])
+        obs += chunks(name, len(small[name].encode()))
+    print("Observer: %d von %d Blöcken" % (obs, FS_CHUNKS))
+    # alte Datei aus der Zeit, als jedes Gerät Observer werden konnte
+    if os.path.exists(os.path.join(OUT, "sw_gw.py")):
+        os.remove(os.path.join(OUT, "sw_gw.py"))
     # Die App wird auch verkleinert (Kommentare raus). Lesen und ändern tut
     # man die Datei in microbit/apps/. VERSION muss vorne stehen bleiben.
     choice = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_APP
@@ -146,9 +227,22 @@ def main():
         sys.exit("App '%s' nicht gefunden. Vorhanden: %s" % (
             choice, ", ".join(sorted(f[:-3] for f in os.listdir(APPS) if f.endswith(".py")))))
     src = open(app_path, encoding="utf-8").read()
-    app = minify(src)
+    app = compact_app(src)
     if not app.startswith("VERSION"):
         sys.exit("app.py: VERSION = ... muss die erste Anweisung sein")
+    # Der Schwarm übernimmt nur eine HÖHERE Version. Ist die App neu oder
+    # anders als die zuletzt erzeugte, zählt die Version hier automatisch hoch.
+    old_path = os.path.join(OUT, "app.py")
+    if os.path.exists(old_path):
+        old = open(old_path, encoding="utf-8").read()
+        ov = int(re.match(r"VERSION=(\d+)", old).group(1))
+        nv = int(re.match(r"VERSION=(\d+)", app).group(1))
+        body = app.split("\n", 1)[1]
+        if body == old.split("\n", 1)[1]:
+            app = "VERSION=%d\n%s" % (ov, body)  # unverändert: Version bleibt
+        elif nv <= ov:
+            app = "VERSION=%d\n%s" % (ov + 1, body)
+            print("VERSION automatisch auf %d erhöht (zuletzt erzeugt: %d)" % (ov + 1, ov))
     compile(app, "app.py", "exec")
     with open(os.path.join(OUT, "app.py"), "w", encoding="utf-8", newline="\n") as f:
         f.write(app)

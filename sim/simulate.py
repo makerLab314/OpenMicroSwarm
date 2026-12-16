@@ -2,7 +2,8 @@
 """
 Simulation ohne Hardware: führt den ECHTEN micro:bit-Code (Framework-Module
 sw_*.py + main.py und die App app.py) mit nachgebauter Hardware aus.
-Alle Geräte bekommen dieselben Dateien, auch der Observer.
+Alle Schwarm-Geräte bekommen dieselben Dateien, der Observer seine eigenen.
+Die Autos (Servos, Kompass, Fahren) prüft sim/autos.py.
 
     python sim/simulate.py --nodes 6 --loss 0.1
     SCHWARM_ORDNER=kompakt python sim/simulate.py   # die Dateien aus microbit/kompakt testen
@@ -45,6 +46,8 @@ class Ctx:
         self.out = io.StringIO()
         self.fs = {}
         self.beeps = 0
+        self.pwm = {}       # Pin -> Tastgrad (write_analog) oder None
+        self.phys = None    # Fahrphysik (sim/autos.py), sonst steht das Gerät flach
 
 
 def cur():
@@ -54,7 +57,7 @@ def cur():
 # Dateisystem pro Gerät
 class _File:
     def __init__(self, ctx, name, mode):
-        self.ctx, self.name, self.w = ctx, name, "w" in mode
+        self.ctx, self.name, self.w, self.text = ctx, name, "w" in mode, "b" not in mode
         if self.w:
             self.buf = bytearray()
         else:
@@ -64,9 +67,9 @@ class _File:
     def read(self, n=-1):
         d = self.data[self.pos:] if n < 0 else self.data[self.pos:self.pos + n]
         self.pos += len(d)
-        return d
+        return d.decode() if self.text else d
     def write(self, b):
-        self.buf += b
+        self.buf += b.encode() if isinstance(b, str) else b
         return len(b)
     def close(self):
         if self.w:
@@ -81,6 +84,7 @@ utime.ticks_ms = lambda: World.t
 utime.ticks_add = lambda a, b: a + b
 utime.ticks_diff = lambda a, b: a - b
 utime.sleep_ms = lambda ms: None
+utime.sleep_us = lambda us: None
 
 # machine
 machine = types.ModuleType("machine")
@@ -88,6 +92,10 @@ machine.unique_id = lambda: cur().uid
 def _reset():
     raise SystemExit("reset")
 machine.reset = _reset
+def _pulse(pin, level, timeout):
+    p = cur().phys
+    return p.echo_us(timeout) if p else -2
+machine.time_pulse_us = _pulse
 
 # radio
 radio = types.ModuleType("radio")
@@ -112,8 +120,9 @@ microbit = types.ModuleType("microbit")
 class Image:
     def __init__(self, s=""):
         self.s = s
-for n in ("ASLEEP", "TARGET", "MUSIC_QUAVER", "NO", "YES", "SAD"):
+for n in ("ASLEEP", "TARGET", "MUSIC_QUAVER", "NO", "YES", "SAD", "SURPRISED"):
     setattr(Image, n, Image(n))
+Image.ALL_ARROWS = [Image("ARROW_" + d) for d in ("N", "NE", "E", "SE", "S", "SW", "W", "NW")]
 microbit.Image = Image
 class _Pin:
     def __init__(self, name):
@@ -123,7 +132,32 @@ class _Pin:
         if self.name == "green" and v and not c.pins.get("green"):
             c.green_on.append(World.t)
         c.pins[self.name] = v
+        c.pwm[self.name] = None
+    def write_analog(self, v):
+        cur().pwm[self.name] = v
+    def set_analog_period_microseconds(self, us):
+        assert us == 20000
+    def read_digital(self):
+        return 0
 microbit.pin0, microbit.pin1, microbit.pin2 = _Pin("red"), _Pin("yellow"), _Pin("green")
+microbit.pin8, microbit.pin16 = _Pin("trig"), _Pin("echo")
+# Lage und Magnetfeld: ohne Fahrphysik liegt das Gerät still und flach
+class _Acc:
+    def get_values(self):
+        p = cur().phys
+        return p.acc() if p else (0, 0, -1000)
+class _Compass:
+    def _m(self):
+        p = cur().phys
+        return p.mag() if p else (20000, 0, -40000)
+    def get_x(self):
+        return self._m()[0]
+    def get_y(self):
+        return self._m()[1]
+    def get_z(self):
+        return self._m()[2]
+microbit.accelerometer = _Acc()
+microbit.compass = _Compass()
 class _Display:
     def show(self, x):
         cur().shown = x
@@ -171,13 +205,15 @@ def load(name, path):
 
 DIR = os.path.join(ROOT, os.environ.get("SCHWARM_ORDNER", ""))
 sys.path.insert(0, DIR)
-import sw_core, sw_node, sw_ota, sw_gw   # noqa: E402  (die Framework-Module)
+import sw_core, sw_node, sw_ota, sw_fahr   # noqa: E402  (die Framework-Module)
+sys.path.insert(0, os.path.join(DIR, "observer") if os.path.isdir(os.path.join(DIR, "observer")) else DIR)
+import sw_gw   # noqa: E402
 fw = sw_node
-for _m in (sw_node, sw_ota):
+for _m in (sw_node, sw_ota, sw_fahr):
     _m.open = fake_open
 # Alle Dateien, die ein Gerät bekommt (wie beim Aufspielen per USB).
 # Reihenfolge wie FILES in sw_core.py (dort im Kompakt-Ordner umbenannt)
-FILE_NAMES = ("sw_core.py", "sw_node.py", "sw_ota.py", "sw_gw.py", "main.py", "app.py")
+FILE_NAMES = ("sw_core.py", "sw_node.py", "sw_ota.py", "sw_fahr.py", "main.py", "app.py")
 FILES = {n: open(os.path.join(DIR, n), "rb").read() for n in FILE_NAMES[:-1]}
 SRC = FILES["main.py"]
 # Die Prüfungen bauen auf der Glühwürmchen-App auf (Blinken, period, sound)
@@ -238,7 +274,7 @@ def main():
     World.loss = a.loss
     World.jitter = max(1, a.jitter)
 
-    # Alle Geräte bekommen DIESELBEN Dateien, auch der spätere Observer
+    # Alle Schwarm-Geräte bekommen DIESELBEN Dateien
     nodes, ctxs = [], []
     for i in range(a.nodes):
         c = Ctx(struct.pack(">II", random.getrandbits(32), random.getrandbits(32)))
@@ -246,10 +282,12 @@ def main():
         World.ctxs.append(c)
         nodes.append(boot(c))
         ctxs.append(c)
+    # Der Observer hat sw_gw.py, deshalb startet main.py dort den Observer
     gctx = Ctx(b"\x00\x00\x00\x00\xAA\xBB\xCC\xDD")
-    gctx.fs.update(FILES)
     World.ctxs.append(gctx)
-    gw = [boot(gctx)]
+    World.ctx = gctx
+    with redirect_stdout(gctx.out):
+        gw = [sw_gw.Gateway(fw_ver_of(FILES["main.py"]))]
     gctx.uart_in = b"@gw\n"   # pc/observer.py meldet sich
 
     devices = [[c, i] for i, c in enumerate(ctxs)] + [[gctx, -1]]
@@ -271,9 +309,7 @@ def main():
                 World.ctx = c
                 with redirect_stdout(gctx.out if c is gctx else io.StringIO()):
                     if i < 0:
-                        if gw[0].step():
-                            gw[0].shutdown()
-                            gw[0] = sw_gw.Gateway(fw_ver_of(gctx.fs["main.py"]))
+                        gw[0].step()
                         continue
                     try:
                         nodes[i].step()
@@ -318,7 +354,8 @@ def main():
         run_until(s * 1000)
         report("nach %ds" % s)
     run_until(30000)
-    check("Observer per Handshake aktiv (gleicher Code)", isinstance(gw[0], sw_gw.Gateway))
+    out = gctx.out.getvalue().splitlines()
+    check("Observer meldet sich beim PC", any(l.startswith("G,") for l in out))
     check("nach 30 s synchron + Anführer einig", synced("nach 30s"))
 
     # Anführer für 12 s ausfallen lassen

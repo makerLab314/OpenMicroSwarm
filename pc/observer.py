@@ -6,8 +6,8 @@ Liest die Ausgabe des Observer-micro:bits über USB, zeigt ein Live-Dashboard
 und schickt Kommandos in den Schwarm. Jede Zeile wird zusätzlich als CSV
 mitgeschrieben (Ordner logs/).
 
-Auf dem Observer läuft derselbe Code wie auf allen Knoten. Dieses Programm
-meldet sich per USB ("@gw"), danach arbeitet der micro:bit als Observer.
+Auf dem Observer-micro:bit liegen main.py, sw_core.py und sw_gw.py (Ordner
+microbit/kompakt/observer/). Dieses Programm meldet sich per USB ("@gw").
 
     pip install pyserial
     python observer.py              # Port wird automatisch gesucht
@@ -20,8 +20,13 @@ Kommandos im Dashboard (Kurz-ID = letzte 4 Hex-Stellen, * = alle):
     identify <id> [s]      Gerät finden (Display blinkt)
     ping <id|*>            Erreichbarkeit prüfen
     reset <id|*>           Neustart
+  Autos (Framework, an alle oder mit @<id> an eines):
+    stopp / weiter         NOT-AUS für alle / wieder freigeben
+    kal null               alle gleich ausgerichtet: Kurs 0 für alle
+    fahr <l> <r> [ms]      Probefahrt, z. B. "@3EF2 fahr 50 50 2000"
+    dreh <grad>, kurs <k>  drehen (rechts herum positiv) / auf Kurs drehen
   App (alles andere geht an die App, on_command):
-    <befehl ...>           an alle, z. B. "period 800", "resync", "sound an"
+    <befehl ...>           an alle, z. B. "tempo 40", "kal kompass", "period 1500"
     @<id> <befehl ...>     nur an einen Knoten, mit Bestätigung
     quit
 """
@@ -45,7 +50,7 @@ ALIVE_S = 4.0
 HELLO_S = 3.0          # so oft "@gw" schicken, solange der Observer stumm ist
 DASH_ROWS = 26         # wird per --max-nodes angepasst
 FW_CMDS = ("silence", "identify", "ping", "reset")
-F_LEADER, F_ALONE, F_WARMUP, F_UPDATE, F_APPERR = 1, 2, 4, 8, 16
+F_LEADER, F_ALONE, F_WARMUP, F_UPDATE, F_APPERR, F_HALT, F_KIPP = 1, 2, 4, 8, 16, 32, 64
 
 
 def find_port():
@@ -165,6 +170,10 @@ class Swarm:
                 age = now - n["seen"]
                 if nid not in alive:
                     role = "\033[31mweg\033[0m      "
+                elif n["flags"] & F_HALT:
+                    role = "\033[41mNOT-AUS\033[0m  "
+                elif n["flags"] & F_KIPP:
+                    role = "\033[35mgekippt\033[0m  "
                 elif n["flags"] & F_UPDATE:
                     role = "\033[36mUpdate\033[0m   "
                 elif n["flags"] & F_APPERR:

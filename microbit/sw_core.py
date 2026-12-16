@@ -21,7 +21,7 @@ QUEUE = 16
 
 # Erkennungszeichen, damit fremde Funkpakete ignoriert werden
 MAGIC = 0xA7
-VERSION = 4  # Protokoll-Version
+VERSION = 5  # Protokoll-Version
 BROADCAST = 0xFFFFFFFF
 
 # Kopf jeder Nachricht: magic, version, typ, ttl, von, an, nummer
@@ -56,6 +56,8 @@ F_ALONE = 2
 F_WARMUP = 4
 F_UPDATE = 8
 F_APPERR = 16
+F_HALT = 32  # Not-Aus ("stopp")
+F_KIPP = 64  # Auto gekippt oder hochgehoben
 
 # Diese Nachrichten reichen die Knoten weiter (max. 3 Mal)
 RELAY_TYPES = (T_CMD, T_ACK, T_MSGR, T_LOG)
@@ -67,7 +69,8 @@ RELAY_JITTER_MS = (5, 40)
 # Dateien, die per Funk verteilt werden. Die ersten gehören zum Framework
 # (alle mit FW_VERSION), main.py zuletzt: Bricht ein Update ab, startet der
 # Knoten mit der alten Version und holt sich alles nochmal.
-FILES = ("sw_core.py", "sw_node.py", "sw_ota.py", "sw_gw.py", "main.py", "app.py")
+# sw_gw.py gehört nicht dazu: Es liegt nur auf dem Observer (per USB).
+FILES = ("sw_core.py", "sw_node.py", "sw_ota.py", "sw_fahr.py", "main.py", "app.py")
 N_FW = 5  # Anzahl Framework-Dateien
 FW = 0  # Art: Framework
 APP = 1  # Art: App
@@ -142,7 +145,7 @@ class Link:
 		seq = self._seq
 		pkt = struct.pack(HDR, MAGIC, VERSION, typ, ttl, self.id, dst, seq) + payload
 		if len(pkt) > PKT_LEN:
-			raise ValueError("Nachricht zu lang (max %d Byte)" % MSG_MAX)
+			raise ValueError("zu lang")  # max. MSG_MAX Byte Nutzdaten
 		return seq, pkt
 
 	def send(self, typ, payload=b"", dst=BROADCAST, ttl=0, delay_ms=0):

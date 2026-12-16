@@ -1,6 +1,8 @@
-# OpenMicroSwarm Framework, Teil 4/4: Observer-Modus
-# Wird nur geladen, wenn sich pc/observer.py per USB meldet ("@gw").
-# Hört dann alles mit, gibt es per USB an den PC und schickt Befehle in den Schwarm.
+# OpenMicroSwarm Framework: Observer
+# Liegt nur auf dem Observer-micro:bit am PC (per USB aufgespielt, wird nicht
+# per Funk verteilt). Ist die Datei da, startet main.py den Observer statt
+# eines Schwarm-Knotens. Er hört alles mit, gibt es per USB an den PC und
+# schickt Befehle in den Schwarm.
 
 from sw_core import *
 from microbit import display, uart, Image
@@ -48,10 +50,6 @@ class Gateway:
 			self.next_stats = utime.ticks_add(now, STATS_MS)
 		display.set_pixel(4, 4, 9 if utime.ticks_diff(now, self.blink_until) < 0 else 0)
 		return False
-
-	# Gleiche Schnittstelle wie Node (wird nie gebraucht)
-	def shutdown(self):
-		pass
 
 	# Funk -> PC
 	def _on_packet(self, p):
@@ -126,3 +124,10 @@ class Gateway:
 				self.link.transmit(e[0])
 				e[1] += 1
 				e[2] = utime.ticks_add(now, RETRY_MS)
+
+
+def start(fw_ver):
+	g = Gateway(fw_ver)
+	while True:
+		g.step()
+		utime.sleep_ms(1)
