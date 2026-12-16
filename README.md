@@ -7,7 +7,9 @@ Mehrere micro:bits bilden einen Schwarm ohne Chef. Das Projekt ist in **zwei Sch
 | **1. Framework** | `microbit/main.py` + `microbit/sw_*.py` | Funk, Weiterleiten über mehrere Sprünge (Mesh), Nachbarn, Anführerwahl, Code per Funk verteilen, Observer-Modus |
 | **2. App** | eine Datei aus `microbit/apps/` | die eigentliche Anwendung, z. B. ein Kanon über alle Geräte |
 
-**Alle Geräte haben denselben Code**, auch der Observer am PC. Es gibt keine Rolle mehr einzustellen.
+Alle Schwarm-Geräte haben denselben Code. Der Observer am PC bekommt nur drei Dateien (`kompakt/observer/`) und ist dadurch automatisch Observer.
+
+**Autos:** Das Framework kann auch fahren (`sw_fahr.py`): zwei 360°-Servos, Kompass-Kurs, Not-Aus, Schutz bei Hochheben, Kippen und Anstoßen, optional ein Ultraschallsensor. Verkabelung, Kalibrieren und Aufspielen stehen in **[docs/autos.md](docs/autos.md)**, der Kursplan in **[docs/kursplan.md](docs/kursplan.md)**. Eine Kamera ist nicht nötig, Marker für eine spätere Deckenkamera liegen in `marker/marker.pdf`.
 
 Die App lädt man auf **ein** Gerät, am besten auf den Anführer. Der Schwarm verteilt sie dann per Funk an alle anderen. Als Beispiel liegt eine App bei, die das Blinken synchronisiert wie Glühwürmchen.
 
@@ -19,19 +21,31 @@ microbit/
   sw_core.py          Framework: Funk, Protokoll, Weiterleiten (Mesh)
   sw_node.py          Framework: Nachbarn, Anführerwahl, Befehle, Schnittstelle für die App
   sw_ota.py           Framework: Code per Funk verteilen
-  sw_gw.py            Framework: Observer-Modus (wird nur bei Bedarf geladen)
+  sw_fahr.py          Framework: Fahren, Kompass, Sicherheit, Ultraschall
+  sw_gw.py            nur Observer: Brücke zwischen Funk und USB
   apps/               Apps (Schicht 2), eine davon kommt als app.py aufs Gerät:
-    kanon.py              "Bruder Jakob" als vierstimmiger Kanon (Standard)
+    kalibrieren.py        Autos einrichten (Standard)
+    konsens.py            alle einigen sich auf eine Richtung (Vicsek)
+    tanz.py               Glühwürmchen-Sync als Wackeltanz
+    wischen.py            Fläche abfahren, Nachbarn ausweichen
+    kanon.py              "Bruder Jakob" als vierstimmiger Kanon
     ode_an_die_freude.py  Melodie wandert Ton für Ton durch den Schwarm
-    gluehwuermchen.py     Blinken synchronisieren + Ampel
-  kompakt/            alle diese Dateien verkleinert: DAS kommt aufs Gerät
+    gluehwuermchen.py     Blinken synchronisieren + Ampel (nicht auf Autos, Pins!)
+  kompakt/            verkleinert: DAS kommt auf die Schwarm-Geräte
+    observer/         verkleinert: DAS kommt auf den Observer
 pc/
   observer.py         Live-Dashboard + Kommandos + CSV-Log
 sim/
   simulate.py         Simulation des echten Codes ohne Hardware
+  autos.py            dasselbe mit Fahrphysik (Kompass, Servos, Wände, Ultraschall)
 tools/
   kompakt.py          erzeugt den Ordner kompakt/
-  speichertest/       prüft mit MicroPython 1.18 in Docker, ob alles in 64 KB RAM passt
+  speichertest/       prüft mit MicroPython 1.18, ob alles in 64 KB RAM passt
+  marker/             Marker-PDF für die Deckenkamera erzeugen und prüfen
+docs/
+  autos.md            Autos: Verkabelung, Aufspielen, Kalibrieren, Befehle
+  kursplan.md         Kursplan (mit und ohne Kamera)
+marker/marker.pdf     Marker zum Ausdrucken (A4)
 ```
 
 ## Hardware
@@ -56,12 +70,16 @@ Warum 6: Ab etwa 5 Knoten sieht man Selbstorganisation wirklich. Bei 3 wirkt es 
 | Grün | P2 |
 | GND / − | GND |
 
+Die Ampel belegt P1/P2, dort hängen bei den Autos die Servos. `gluehwuermchen` daher nur auf Geräten ohne Auto benutzen, für Autos gibt es `tanz`.
+
 Steckbare Ampel-Boards (z. B. Kitronik STOP:bit) nutzen genau diese Belegung. Bei anderen Sets passt ihr in `microbit/apps/gluehwuermchen.py` die Zeilen `PIN_RED/PIN_YELLOW/PIN_GREEN` an. Einzelne LEDs brauchen einen Vorwiderstand (ca. 100–220 Ω).
 
 ## Aufspielen (einmalig)
 
-1. python.microbit.org in Chrome/Edge öffnen, **Open…** und **alle sechs Dateien** aus `microbit/kompakt/` auswählen (`main.py`, `sw_core.py`, `sw_node.py`, `sw_ota.py`, `sw_gw.py`, `app.py`). Falls der Editor nur eine Datei auf einmal nimmt: nacheinander öffnen. Bei der Frage, ob eine Datei zum Projekt hinzugefügt werden soll: ja. Im Reiter **Project** müssen alle sechs stehen.
-2. **Save** → `schwarm.hex`. Diese **eine** Datei per Drag & Drop auf das Laufwerk **MICROBIT** jedes Geräts ziehen, auch auf den Observer.
+1. python.microbit.org in Chrome/Edge öffnen, **Open…** und **alle sechs Dateien** aus `microbit/kompakt/` auswählen (`main.py`, `sw_core.py`, `sw_node.py`, `sw_ota.py`, `sw_fahr.py`, `app.py`). Falls der Editor nur eine Datei auf einmal nimmt: nacheinander öffnen. Bei der Frage, ob eine Datei zum Projekt hinzugefügt werden soll: ja. Im Reiter **Project** müssen alle sechs stehen.
+2. **Save** → `schwarm.hex`. Diese **eine** Datei per Drag & Drop auf das Laufwerk **MICROBIT** jedes Schwarm-Geräts ziehen. Für den **Observer** dasselbe mit den drei Dateien aus `microbit/kompakt/observer/` (`main.py`, `sw_core.py`, `sw_gw.py`) als eigenes Projekt.
+
+Achtung bei Autos: Eine `.hex` löscht alle Dateien, auch die Kalibrierung `kal.txt`. Spätere Updates daher per Funk oder `ufs put` (siehe [docs/autos.md](docs/autos.md#aufspielen-der-plan)).
 3. **PC:** `pip install pyserial`, dann `python pc/observer.py` (bei vielen Knoten `--max-nodes 30`). Vorher im Editor den micro:bit trennen, sonst ist der USB-Port belegt.
 
 **Ohne Web-Editor (Kommandozeile):** Ist MicroPython schon auf dem micro:bit (z. B. nach einmal Bespielen mit dem Editor), kopiert `microfs` die Dateien direkt per USB. Vorher den Editor schließen, alte Dateien mit `ufs ls` / `ufs rm <name>` entfernen, dann in `microbit/kompakt/`:
@@ -71,20 +89,20 @@ pip install microfs
 ufs put sw_core.py
 ufs put sw_node.py
 ufs put sw_ota.py
-ufs put sw_gw.py
+ufs put sw_fahr.py
 ufs put app.py
 ufs put main.py
 ```
 
 `main.py` zuletzt, danach Reset drücken.
 
-Der Observer ist zunächst ein ganz normaler Knoten. Sobald `pc/observer.py` sich per USB meldet (es schickt `@gw`), wechselt er in den Observer-Modus und zeigt ein Auge auf dem Display.
+Der Observer erkennt sich an `sw_gw.py` und startet direkt im Observer-Modus. Er nimmt nicht am Schwarm teil und wird nicht per Funk aktualisiert. `pc/observer.py` meldet sich per USB mit `@gw` an.
 
 ## Neue App verteilen
 
 Nur **ein** Gerät braucht die neue App, den Rest erledigt der Schwarm:
 
-1. App in `microbit/apps/` ändern oder eine andere wählen. Oben `VERSION = …` muss **höher** sein als die App, die gerade im Schwarm läuft (wichtig, sonst passiert nichts). Dann `python tools/kompakt.py <name>`, z. B. `python tools/kompakt.py ode_an_die_freude`. Das legt die App verkleinert als `kompakt/app.py` ab.
+1. App in `microbit/apps/` ändern oder eine andere wählen. Oben `VERSION = …` muss **höher** sein als die App, die gerade im Schwarm läuft. Das erledigt `kompakt.py`: Hat sich die App gegenüber `kompakt/app.py` geändert, zählt es die Version automatisch hoch. Also nur `python tools/kompakt.py <name>`, z. B. `python tools/kompakt.py ode_an_die_freude`. Das legt die App verkleinert als `kompakt/app.py` ab.
 2. Den Anführer suchen: Er hat die gelbe Ampel bzw. die Krone im Display. Im Dashboard steht er unter `Anführer:`, mit `identify leader` blinkt sein Display.
 3. Das Projekt (alle Dateien aus `microbit/kompakt/`) auf dieses Gerät spielen.
 4. Die anderen sehen im Beacon die höhere App-Version, holen sich die Datei Stück für Stück (100 Byte pro Paket), prüfen die Prüfsumme, speichern sie und starten neu. Danach geben sie sie selbst weiter.
@@ -95,8 +113,8 @@ Gut zu wissen:
 - Es klappt auch über jedes andere Gerät, die höchste `VERSION` setzt sich immer durch. Der Anführer ist nur der naheliegende Startpunkt.
 - **Fehler in der App legen den Schwarm nicht lahm.** Stürzt die App ab, schaltet das Framework sie ab, zeigt ein trauriges Gesicht und meldet den Fehler im Dashboard (Zeile `App-Fehler: …`). Der Knoten bleibt im Schwarm, hört weiter zu und gibt die kaputte App **nicht** weiter.
 - Deshalb braucht man nach einem Fehler kein USB an jedem Gerät: App reparieren, `VERSION` erhöhen, auf ein Gerät spielen. Die reparierte App erreicht auch die Geräte mit der abgestürzten Version.
-- Das **Framework** verteilt sich genauso, alle fünf Dateien. Dafür in `main.py` `FW_VERSION` erhöhen (auch wenn ihr nur eine `sw_*.py` geändert habt), `python tools/kompakt.py` ausführen und aufspielen. Erst kommt das Framework, danach die App. Ein Fehler im Framework lässt sich aber nur per USB beheben. Deshalb Framework-Änderungen erst auf einem Gerät ausprobieren.
-- Protokoll-Version 4 ist nicht mit älteren Versionen kompatibel: Beim Umstieg müssen einmal alle Geräte per USB bespielt werden.
+- Das **Framework** verteilt sich genauso, alle fünf Dateien (`sw_core`, `sw_node`, `sw_ota`, `sw_fahr`, `main`). Dafür in `main.py` `FW_VERSION` erhöhen (auch wenn ihr nur eine `sw_*.py` geändert habt), `python tools/kompakt.py` ausführen und aufspielen. Erst kommt das Framework, danach die App. Ein Fehler im Framework lässt sich aber nur per USB beheben. Deshalb Framework-Änderungen erst auf einem Gerät ausprobieren.
+- Protokoll-Version 5 ist nicht mit älteren Versionen kompatibel: Beim Umstieg müssen einmal alle Geräte per USB bespielt werden.
 
 ## Eine eigene App schreiben
 
@@ -149,7 +167,9 @@ Was das Framework der App bietet (`self.swarm`):
 | `swarm.scroll(text)` | Lauftext, statt `display.scroll` |
 | `swarm.short(id)`, `swarm.now()` | Kurz-ID wie `3EF2`, Zeit in ms |
 
-Platz für die App: ca. 3,4 KB nach dem Verkleinern, die Beispiel-App braucht 2,5 KB davon (siehe [Speicherplatz](#speicherplatz)).
+Bei Autos kommt `swarm.car` dazu: `go(tempo, kurs)`, `turn(grad)`, `turn_to(kurs)`, `drive(l, r, ms)`, `stop()`, `heading()`, `distance()`, `bumped()`, `upset`, `halt`. Details in [docs/autos.md](docs/autos.md).
+
+Platz für die App: ca. 2,4 KB nach dem Verkleinern, die Auto-Apps brauchen 1,6–1,7 KB davon (siehe [Speicherplatz](#speicherplatz)).
 
 Regeln: Tasten A und B gehören der App, das Logo gehört dem Framework. Die App darf nicht blockieren (kein `sleep` länger als ein paar ms, kein `wait=True`), sonst hört der Knoten nicht mehr zu. Pins, Sound und Sensoren darf die App direkt benutzen.
 
@@ -178,6 +198,9 @@ Regeln: Tasten A und B gehören der App, das Logo gehört dem Framework. Die App
 | `period 800` | Blinkperiode ändern, verbreitet sich per Gossip (App) |
 | `sound an` / `sound aus` | alle piepen im Takt (App) |
 | `@3EF2 sound an` | App-Befehl nur an einen Knoten, mit Bestätigung |
+| `stopp` / `weiter` | Not-Aus für alle Autos, danach weiter (Framework) |
+| `fahr 50 50 1000`, `dreh 90`, `kurs 0` | Autos direkt steuern (Framework) |
+| `kal null` | aktuelle Richtung wird Kurs 0 (Framework) |
 
 Alles, was das Framework nicht kennt, geht als Text an `on_command` der App. Jeder Lauf wird in `logs/schwarm_<datum>.csv` mitgeschrieben.
 
@@ -191,16 +214,16 @@ Alles, was das Framework nicht kennt, geht als Text an `on_command` der App. Jed
 
 **Gossip (App):** Der Status-Text der App (`1200/3` = Periode/Version) geht mit jedem Beacon raus. Wer eine höhere Version hört, übernimmt sie. Auch ein Knoten, der das Kommando verpasst hat oder neu dazukommt, ist so nach spätestens einer Sekunde auf Stand.
 
-## Protokoll SWRM v4
+## Protokoll SWRM v5
 
-Binär, max. 128 Byte, Big Endian. Protokoll-Version 4.
+Binär, max. 128 Byte, Big Endian. Protokoll-Version 5.
 
 **Header (14 Byte):**
 
 | Feld | Typ | Bedeutung |
 |---|---|---|
 | magic | u8 | `0xA7`, fremde Pakete werden verworfen |
-| version | u8 | `4`, inkompatible Versionen werden verworfen |
+| version | u8 | `5`, inkompatible Versionen werden verworfen |
 | typ | u8 | siehe unten |
 | ttl | u8 | verbleibende Weiterleitungen |
 | quelle | u32 | Geräte-ID des Absenders (aus Hardware-Seriennummer) |
@@ -211,11 +234,11 @@ Binär, max. 128 Byte, Big Endian. Protokoll-Version 4.
 
 | Typ | Format | Inhalt | Weitergeleitet |
 |---|---|---|---|
-| 1 BEACON | `>IBBHH` + Text | Anführer, Merker (1 Anführer, 2 allein, 4 Startphase, 8 Update, 16 App-Fehler), Nachbarn, FW-Version, App-Version, App-Status (max. 24 Byte) | nein |
+| 1 BEACON | `>IBBHH` + Text | Anführer, Merker (1 Anführer, 2 allein, 4 Startphase, 8 Update, 16 App-Fehler, 32 Not-Aus, 64 gekippt/hochgehoben), Nachbarn, FW-Version, App-Version, App-Status (max. 24 Byte) | nein |
 | 2 MSG | beliebig | App-Nachricht (`swarm.send`) | nein |
 | 3 CMD | Text | Befehl vom Observer, z. B. `silence 10` | ja, TTL 3 |
 | 4 ACK | `>Hb` | bestätigte seq, RSSI beim Knoten | ja, TTL 3 |
-| 5 REQ | `>BHH` | Datei (0–4 Framework in der Reihenfolge sw_core, sw_node, sw_ota, sw_gw, main; 5 app.py), Version, Stück-Nr. (an einen Nachbarn) | nein |
+| 5 REQ | `>BHH` | Datei (0–4 Framework in der Reihenfolge sw_core, sw_node, sw_ota, sw_fahr, main; 5 app.py), Version, Stück-Nr. (an einen Nachbarn) | nein |
 | 6 DATA | `>BHHHHI` + bis 100 Byte | Datei, Version, Nr., Anzahl Stücke, Länge, Adler-32, Daten | nein |
 | 7 MSGR | beliebig | App-Nachricht mit `relay=True` | ja, TTL 3 |
 | 8 LOG | Text | `swarm.log` und App-Fehler an den Observer | ja, TTL 3 |
@@ -239,6 +262,12 @@ python sim/simulate.py --nodes 8 --loss 0.2 --jitter 8
 
 Mit `SCHWARM_ORDNER=kompakt` testet sie die verkleinerten Dateien. Die Simulation führt das echte Framework und die echte App mit nachgebauter Hardware aus. Alle Geräte bekommen dieselben Dateien, auch der Observer. Geprüft wird automatisch: Observer per Handshake, Synchronisation, Einigkeit über den Anführer, Neuwahl bei Ausfall, Rückkehr, Resync, Gossip der Periode, Ton, ACKs, App-Update vom Anführer aus, eine abstürzende App (Schwarm läuft weiter, App wird nicht verteilt), Reparatur per Funk und ein Framework-Update. Getestet mit 3 bis 12 Knoten, bis 30 % Paketverlust und 10 ms Funklatenz.
 
+```
+python sim/autos.py
+```
+
+simuliert Autos mit Fahrphysik (verdrehter Einbau, Magnetfeld der Servos, ungleiche Räder, Wände, Ultraschall) und prüft Kompass-Kalibrierung, `dreh`/`kurs`, Konsens, Rauschen, Not-Aus, Hochheben, Wischen und Tanz. Siehe [docs/autos.md](docs/autos.md#prüfen-ohne-hardware).
+
 ## Stellschrauben
 
 | Parameter | Datei | Standard | Wirkung |
@@ -258,9 +287,9 @@ Der micro:bit V2 hat zwei Engpässe:
 | Dateien (Flash) | knapp 20 KB (160 Blöcke à 126 Byte) | Der Editor meldet beim Speichern **"There is no storage space left"** |
 | Arbeitsspeicher (RAM) für Python | 64 KB | Der micro:bit zeigt ein trauriges Gesicht, über Serial kommt `MemoryError` |
 
-**Arbeitsspeicher:** Der micro:bit übersetzt jede `.py`-Datei beim Start selbst und braucht dabei kurzzeitig ein Vielfaches ihrer Größe. Deshalb ist das Framework auf mehrere kleine Dateien verteilt, die nacheinander übersetzt werden. Der Observer-Teil (`sw_gw.py`) wird nur geladen, wenn ein Gerät wirklich Observer wird. Gemessen mit MicroPython 1.18 und 64 KB Heap: Im Betrieb mit Beispiel-App sind ca. 27 KB belegt, 32 KB bleiben frei. Als eine einzige Datei bräuchte das Framework über 80 KB und startet nicht.
+**Arbeitsspeicher:** Der micro:bit übersetzt jede `.py`-Datei beim Start selbst und braucht dabei kurzzeitig ein Vielfaches ihrer Größe. Deshalb ist das Framework auf mehrere kleine Dateien verteilt, die nacheinander übersetzt werden. Der Observer-Teil (`sw_gw.py`) wird nur geladen, wenn ein Gerät wirklich Observer wird. Gemessen mit MicroPython 1.18 und 64 KB Heap: Im Betrieb bleiben je nach App ca. 27–29 KB frei, beim Observer ca. 46 KB. Als eine einzige Datei bräuchte das Framework über 80 KB und startet nicht.
 
-**Dateien:** Laut Firmware hat der V2 24 KB Flash für Dateien, davon 4 KB Reserve. Jede Datei belegt ganze Blöcke. Aufs Gerät kommen deshalb die Dateien aus `kompakt/`: derselbe Code ohne Kommentare und mit kurzen Namen. Das Framework belegt 133 der 160 Blöcke, die Beispiel-App 20. Für eine eigene App bleiben ca. 3,4 KB (nach dem Verkleinern, also deutlich mehr Quelltext mit Kommentaren).
+**Dateien:** Laut Firmware hat der V2 24 KB Flash für Dateien, davon 4 KB Reserve. Jede Datei belegt ganze Blöcke. Aufs Gerät kommen deshalb die Dateien aus `kompakt/`: derselbe Code ohne Kommentare und mit kurzen Namen. Das Framework belegt 141 der 160 Blöcke, Konstanten werden dafür beim Verkleinern eingesetzt und interne Namen gekürzt. Für eine App bleiben ca. 2,4 KB (nach dem Verkleinern, also deutlich mehr Quelltext mit Kommentaren).
 
 Nach jeder Änderung an einer Datei in `microbit/` den Ordner `kompakt/` neu erzeugen:
 
@@ -277,11 +306,13 @@ Das Skript rechnet die Blöcke genau nach und bricht ab, wenn es nicht passt.
 python tools/speichertest/run.py
 ```
 
-Der Test führt die Dateien aus `kompakt/` in derselben MicroPython-Version wie auf dem micro:bit aus, als 32-Bit-Programm mit 64 KB Heap: Framework laden, Knoten mit App 4 s betreiben, in den Observer-Modus wechseln. Bei einem `MemoryError` schlägt er fehl. Er ist eine gute Näherung, ersetzt aber keinen Test auf echter Hardware. Stand jetzt bleiben bei allen drei Apps ca. 30 KB frei. Kommentare in der App zählen nicht, die werden beim Verkleinern entfernt. Alle Geräte sollten die Dateien aus `kompakt/` haben, sonst passen die Prüfsummen beim Verteilen nicht zusammen.
+Ohne Docker geht es mit einem selbst gebauten 32-Bit-MicroPython 1.18: `python tools/speichertest/run.py --micropython /pfad/zu/micropython`.
+
+Der Test führt die Dateien aus `kompakt/` in derselben MicroPython-Version wie auf dem micro:bit aus, als 32-Bit-Programm mit 64 KB Heap: Framework laden, Knoten mit App 4 s betreiben, in den Observer-Modus wechseln. Bei einem `MemoryError` schlägt er fehl. Er ist eine gute Näherung, ersetzt aber keinen Test auf echter Hardware. Stand jetzt bestehen alle sieben Apps, Auto- und Observer-Modus. Kommentare in der App zählen nicht, die werden beim Verkleinern entfernt. Alle Geräte sollten die Dateien aus `kompakt/` haben, sonst passen die Prüfsummen beim Verteilen nicht zusammen.
 
 ## Nächste Ausbaustufen
 
-1. **Mehrheitsentscheid:** Die Knoten einigen sich auf eine Ampelfarbe, als App mit `send` und `on_message`.
-2. **Aufgabenverteilung durch den Anführer:** Er vergibt per `send(..., to=id)` Rollen, zum Beispiel wer welche Farbe zeigt.
+1. **Auf echter Hardware prüfen:** Servo-Pulse, Kompass, Schwellen für Kippen und Anstoßen (Checkliste in [docs/autos.md](docs/autos.md)).
+2. **Blockly:** Blöcke direkt auf `swarm` und `swarm.car` abbilden, siehe [docs/kursplan.md](docs/kursplan.md#später-blockly).
 3. **App vom PC verteilen:** `observer.py` schickt die App per USB an den Observer, der sie in den Schwarm einspeist. Dann muss man gar kein Gerät mehr per USB bespielen.
-4. **Mehrsprung-Netz:** Knoten weit verteilen, die Sendeleistung (`POWER`) senken und `relay=True` beobachten.
+4. **Deckenkamera (optional):** Raspberry Pi erkennt die Marker und schickt Positionen per Funk. Damit gehen Formationen, Sumo-Schiedsrichter und kollektiver Transport zum Ziel.

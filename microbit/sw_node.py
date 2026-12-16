@@ -2,13 +2,14 @@
 # Nachbarn, Anführerwahl, Befehle, Anzeige und die Schnittstelle für die App.
 
 from sw_core import *
-from microbit import display, pin_logo, uart, Image
+from microbit import display, pin_logo, Image
 import gc
 import struct
 import random
 import machine
 import utime
 import sw_ota
+import sw_fahr
 
 # Nachbarn
 BEACON_MS = 1000
@@ -36,19 +37,19 @@ class Node:
 		self.vers = [fw_ver, self._app_version()]
 		self.serve_ok = [True, False]  # nur funktionierenden Code weitergeben
 		self.silent_until = None
-		self.ident_until = None
-		self.hold_until = None
+		self._ident_until = None
+		self._hold_until = None
 		self._hold_img = None
 		self._want = None
 		self._shown = None
 		self._logo_down = None
-		self._ubuf = b""
 		self._last_ack = (None, 0)
 		self._last_log = tadd(now, -LOG_GAP_MS)
 		self.app = None
 		self.app_err = None
 		self._mod = None
 		self.ota = sw_ota.Updater(self)
+		self.car = sw_fahr.Car(self)  # swarm.car: Fahrwerk
 		self._start(now)
 		self._load_app()
 
@@ -58,10 +59,9 @@ class Node:
 		self.nbrs = {}
 		self.leader = self.id
 		self.alive = 0
-		self.next_beacon = tadd(now, random.randrange(BEACON_MS))
+		self._next_beacon = tadd(now, random.randrange(BEACON_MS))
 
-	# Läuft ständig: hören, melden, App laufen lassen, anzeigen.
-	# Gibt True zurück, wenn dieser micro:bit zum Observer werden soll.
+	# Läuft ständig: hören, melden, App laufen lassen, fahren, anzeigen.
 	def step(self):
 		now = utime.ticks_ms()
 		self._logo(now)
@@ -71,7 +71,7 @@ class Node:
 			if tdiff(now, self.silent_until) < 0:
 				self.link.drain()
 				self._render(now)
-				return self._check_pc()
+				return
 			self.silent_until = None
 			self._start(now)
 			self._restart_app()
@@ -84,24 +84,12 @@ class Node:
 
 		now = utime.ticks_ms()
 		self.ota.step(now)
-		if tdiff(now, self.next_beacon) >= 0:
+		if tdiff(now, self._next_beacon) >= 0:
 			self._beacon(now)
 		self._update_leader(now)
 		self._call("loop", now)
+		self.car.update(utime.ticks_ms())
 		self._render(now)
-		return self._check_pc()
-
-	# Hat sich pc/observer.py per USB gemeldet?
-	def _check_pc(self):
-		if not uart.any():
-			return False
-		self._ubuf = (self._ubuf + (uart.read() or b""))[-16:]
-		return b"@gw" in self._ubuf
-
-	# Vor dem Wechsel in den Observer-Modus
-	def shutdown(self):
-		self._call("stop")
-		self.app = None
 
 	# ---------- Schnittstelle für die App (swarm.xyz) ----------
 
@@ -146,7 +134,7 @@ class Node:
 	# Bild/Text aufs Display. Mit ms > 0: so lange festhalten.
 	def show(self, img, ms=0):
 		if ms > 0:
-			self.hold_until = tadd(utime.ticks_ms(), ms)
+			self._hold_until = tadd(utime.ticks_ms(), ms)
 			self._hold_img = img
 			self._shown = None
 		else:
@@ -156,7 +144,7 @@ class Node:
 	def scroll(self, txt):
 		now = utime.ticks_ms()
 		display.scroll(txt, delay=70, wait=False)
-		self.hold_until = tadd(now, len(txt) * 6 * 70 + 300)
+		self._hold_until = tadd(now, len(txt) * 6 * 70 + 300)
 		self._hold_img = None
 		self._shown = None
 
@@ -166,19 +154,13 @@ class Node:
 	def _app_version(self):
 		try:
 			f = open("app.py", "rb")
-		except OSError:
-			return 0
-		head = f.read(400)
-		f.close()
-		for line in head.split(b"\n"):
-			if line.startswith(b"VERSION"):
-				num = b""
-				for c in line.split(b"=")[1]:
-					if 48 <= c <= 57:
-						num += bytes((c,))
-					elif num:
-						break
-				return int(num.decode()) if num else 0
+			head = f.read(400)
+			f.close()
+			for line in head.split(b"\n"):
+				if line.startswith(b"VERSION"):
+					return int(line.split(b"=")[1].split(b"#")[0])
+		except Exception:
+			pass
 		return 0
 
 	def _load_app(self):
@@ -218,6 +200,7 @@ class Node:
 	# holt sich eine reparierte App, sobald es eine neuere VERSION gibt.
 	def _app_fail(self, e):
 		self.app = None
+		self.car.stop()
 		self.serve_ok[APP] = False
 		gc.collect()
 		msg = "%s %s" % (type(e).__name__, e)
@@ -245,6 +228,10 @@ class Node:
 			flags |= F_UPDATE
 		if self.app_err:
 			flags |= F_APPERR
+		if self.car.halt:
+			flags |= F_HALT
+		if self.car.upset:
+			flags |= F_KIPP
 		st = self._call("status")
 		if st is None:
 			st = b""
@@ -253,7 +240,7 @@ class Node:
 		payload = struct.pack(BEACON_FMT, self.leader, flags, min(255, self.alive),
 							self.vers[FW], self.vers[APP]) + st[:STATUS_MAX]
 		self.link.send(T_BEACON, payload)
-		self.next_beacon = tadd(now, BEACON_MS + random.randint(-BEACON_JITTER, BEACON_JITTER))
+		self._next_beacon = tadd(now, BEACON_MS + random.randint(-BEACON_JITTER, BEACON_JITTER))
 
 	# Nachbar hat sich gemeldet: [zuletzt, Signal, FW-Version, App-Version, Merker]
 	def _seen(self, nid, now, rssi, fw=None, app=None, flags=0):
@@ -335,16 +322,18 @@ class Node:
 			arg = int(words[1])
 		if cmd == "silence":
 			self._call("stop")
+			self.car.off()
 			self.silent_until = tadd(now, max(1, min(600, arg or 10)) * 1000)
 		elif cmd == "identify":
-			self.ident_until = tadd(now, max(1, min(60, arg or 3)) * 1000)
+			self._ident_until = tadd(now, max(1, min(60, arg or 3)) * 1000)
 		elif cmd == "ping":
 			pass
 		elif cmd == "reset":
 			self._call("stop")
+			self.car.off()
 			utime.sleep_ms(100)
 			machine.reset()
-		else:
+		elif not self.car.command(words):  # stopp, weiter, fahr, dreh, kurs, kal
 			self._call("on_command", words)
 
 	# ---------- Logo, Anzeige ----------
@@ -361,8 +350,8 @@ class Node:
 			if tdiff(now, self._logo_down) >= 1000:
 				txt = self._nbr_list(now)
 			else:
-				txt = "%s N%d L%s F%d A%d" % (short(self.id), self.alive, short(self.leader),
-											self.vers[FW], self.vers[APP])
+				txt = "%s N%d L%s F%d A%d K%s" % (short(self.id), self.alive, short(self.leader),
+											self.vers[FW], self.vers[APP], self.car.heading())
 				if self.app_err:
 					txt += " " + self.app_err
 			self._logo_down = None
@@ -381,16 +370,20 @@ class Node:
 	def _render(self, now):
 		if self.silent_until is not None:
 			img = Image.ASLEEP
-		elif self.ident_until is not None and tdiff(now, self.ident_until) < 0:
+		elif self._ident_until is not None and tdiff(now, self._ident_until) < 0:
 			img = Image.TARGET if (now // 125) % 2 else IMG_BLANK
+		elif self.car.halt:
+			img = Image.NO
+		elif self.car.upset:
+			img = Image.SURPRISED
 		else:
-			self.ident_until = None
-			if self.hold_until is not None:
-				if tdiff(now, self.hold_until) < 0:
+			self._ident_until = None
+			if self._hold_until is not None:
+				if tdiff(now, self._hold_until) < 0:
 					if self._hold_img is not None:
 						self._put(self._hold_img)
 					return  # sonst läuft gerade Text durch
-				self.hold_until = None
+				self._hold_until = None
 				self._hold_img = None
 			dl = self.ota.dl
 			if dl and dl.n:
@@ -419,12 +412,5 @@ class Node:
 def start(fw_ver):
 	dev = Node(fw_ver)
 	while True:
-		if dev.step():
-			# pc/observer.py hat sich gemeldet: ab jetzt Observer.
-			# Den Observer-Teil erst jetzt laden, das spart Speicher.
-			dev.shutdown()
-			dev = None
-			gc.collect()
-			import sw_gw
-			dev = sw_gw.Gateway(fw_ver)
+		dev.step()
 		utime.sleep_ms(1)
